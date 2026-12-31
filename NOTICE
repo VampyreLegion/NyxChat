@@ -1,0 +1,15 @@
+NyxChat
+Copyright 2026 Nyx Studios (Legion / Nyx Noctis)
+
+Product layer, branding, local patches: Apache License 2.0 (see LICENSE).
+
+This product bundles or derives from third-party components under their own
+licenses, including:
+  - LiveTalking (lipku/LiveTalking)          Apache-2.0  (upstream of this fork)
+  - MuseTalk (TMElyralab/MuseTalk)           MIT         (face engine, weights free for commercial use)
+  - Whisper (OpenAI)                          MIT         (audio feature front-end)
+  - SD VAE (Stability AI sd-vae-ft-mse)      CreativeML OpenRAIL-M
+  - DWPose / face-parse (3D-Anim & BioFV)    research-friendly open licenses
+  - Kokoro-FastAPI (exaspin/extraltude)      Apache-2.0  (voice, served locally)
+  - MuseTalk training corpus includes HDTF-derived clips; commercial products
+    shipping generated faces should review HDTF dataset terms.

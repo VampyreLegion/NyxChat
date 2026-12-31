@@ -1,0 +1,19 @@
+[Unit]
+Description=LiveTalking digital human (wav2lip + Kokoro + Basalt, port 8011)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=legion
+WorkingDirectory=/home/legion/legionprojects/LiveTalking
+ExecStart=/usr/bin/python3 -u app.py --transport webrtc
+Restart=on-failure
+RestartSec=10
+# 2026-12-31: estate OOM'd while stacking avatar + models; cap this cgroup.
+MemoryHigh=10G
+MemoryMax=14G
+Nice=5
+
+[Install]
+WantedBy=multi-user.target

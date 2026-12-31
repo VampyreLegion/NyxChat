@@ -1,0 +1,63 @@
+import time
+import numpy as np
+import requests
+import soundfile as sf
+import resampy
+from io import BytesIO
+
+from utils.logger import logger
+from .base_tts import BaseTTS, State
+from registry import register
+
+@register("tts", "kokoro")
+class KokoroTTS(BaseTTS):
+    """Local Kokoro-FastAPI TTS (OpenAI-compatible /v1/audio/speech). No phone-home."""
+    def txt_to_audio(self, msg: tuple[str, dict]):
+        text, textevent = msg
+        url = getattr(self.opt, "KOKORO_URL", None) or "http://127.0.0.1:8880/v1/audio/speech"
+        voice = (textevent.get("tts", {}).get("ref_file")
+                 or getattr(self.opt, "REF_FILE", None) or "bf_isabella")
+        t = time.time()
+        try:
+            r = requests.post(
+                url,
+                json={"model": "kokoro", "voice": voice, "input": text,
+                      "response_format": "wav"},
+                timeout=120,
+            )
+            r.raise_for_status()
+        except Exception:
+            logger.exception("kokoro tts request failed")
+            return
+        logger.info(f"-------kokoro tts time:{time.time()-t:.4f}s")
+        self.input_stream.seek(0)
+        self.input_stream.write(r.content)
+        self.input_stream.seek(0)
+
+        stream = self.__create_bytes_stream(self.input_stream)
+        streamlen = stream.shape[0]
+        idx = 0
+        while streamlen >= self.chunk and self.state == State.RUNNING:
+            eventpoint = {}
+            streamlen -= self.chunk
+            if idx == 0:
+                eventpoint = {"status": "start", "text": text}
+            elif streamlen < self.chunk:
+                eventpoint = {"status": "end", "text": text}
+            eventpoint.update(**textevent)
+            self.parent.put_audio_frame(stream[idx:idx+self.chunk], eventpoint)
+            idx += self.chunk  # [NYX-AUDIO-FIX] was idx += 1: only first ~33 ms ever streamed
+        self.input_stream.seek(0)
+        self.input_stream.truncate()
+
+    def __create_bytes_stream(self, byte_stream):
+        stream, sample_rate = sf.read(byte_stream)
+        logger.info(f"[INFO]tts audio stream {sample_rate}: {stream.shape}")
+        stream = stream.astype(np.float32)
+        if stream.ndim > 1:
+            logger.info(f"[WARN] audio has {stream.shape[1]} channels, only use the first.")
+            stream = stream[:, 0]
+        if sample_rate != self.sample_rate and stream.shape[0] > 0:
+            logger.info(f"[WARN] audio sample rate is {sample_rate}, resampling into {self.sample_rate}.")
+            stream = resampy.resample(x=stream, sr_orig=sample_rate, sr_new=self.sample_rate)
+        return stream

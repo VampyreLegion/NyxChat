@@ -1,0 +1,12 @@
+# weights & avatar caches — provisioned out-of-band (see README)
+/models/
+/data/
+__pycache__/
+*.pyc
+*.log
+.DS_Store
+venv/
+.venv/
+.env
+*.bak*
+uv.lock
