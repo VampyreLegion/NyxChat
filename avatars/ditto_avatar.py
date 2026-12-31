@@ -53,9 +53,10 @@ STEP_SAMPLES = CHUNKSIZE[1] * 640               # 3200 (5 frames per run_chunk)
 PREPEND_SILENCE = CHUNKSIZE[0] * 640            # 1920 — matches proven r1 feed
 
 # Feed-timeline alignment: frame k carries feed[k*640 + ALIGN_OFFSET ...].
-# Calibrated empirically by the burst-onset test (harness in ops/); the prepad
-# and the online-mode first-chunk warm-up both bias this constant.
-ALIGN_OFFSET_SAMPLES = int(os.environ.get("DITTO_ALIGN_OFFSET", "1920"))
+# Calibrated 2026-12-31 by ops/ditto_avatar_check.py burst+cross-correlation
+# (r=0.28 @ lag 0): online-mode windows leave the rendered video ~13 frames
+# ahead of naive feed[k*640] pairing → 13×640 = 8320 samples.
+ALIGN_OFFSET_SAMPLES = int(os.environ.get("DITTO_ALIGN_OFFSET", "8320"))
 
 SETUP_KWARGS = dict(
     online_mode=True,
