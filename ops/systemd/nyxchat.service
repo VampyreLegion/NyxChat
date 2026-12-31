@@ -1,0 +1,23 @@
+[Unit]
+Description=NyxChat talking avatar (MuseTalk + Kokoro + Basalt, LiveTalking engine)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=legion
+WorkingDirectory=/home/legion/legionprojects/NyxChat
+# NOTE: logs/ must exist before start — StandardOutput=append: is opened before
+# ExecStartPre runs (dies with status 209 otherwise). ops/install.sh provisions it.
+ExecStart=/usr/bin/python3 -u app.py --transport webrtc --model musetalk --avatar_id nyx_mt2 --listenport 8011
+Restart=no
+MemoryHigh=10G
+MemoryMax=14G
+Nice=-5
+StandardOutput=append:/home/legion/legionprojects/NyxChat/logs/nyxchat.log
+StandardError=append:/home/legion/legionprojects/NyxChat/logs/nyxchat.log
+
+[Install]
+WantedBy=multi-user.target
+
+# Intentionally NOT enabled — Legion starts NyxChat from the launch panel.
