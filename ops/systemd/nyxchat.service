@@ -9,7 +9,8 @@ User=legion
 WorkingDirectory=/home/legion/legionprojects/NyxChat
 # NOTE: logs/ must exist before start — StandardOutput=append: is opened before
 # ExecStartPre runs (dies with status 209 otherwise). ops/install.sh provisions it.
-ExecStart=/usr/bin/python3 -u app.py --transport webrtc --model musetalk --avatar_id nyx_mt2 --listenport 8011
+# [NYX-DRIFT-OFF] static portrait; drift-loop nyx_mt2 retired per Legion 2026-12-31
+ExecStart=/usr/bin/python3 -u app.py --transport webrtc --model musetalk --avatar_id nyx_mt --listenport 8011
 Restart=no
 MemoryHigh=10G
 MemoryMax=14G
