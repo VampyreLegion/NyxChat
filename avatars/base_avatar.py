@@ -198,7 +198,7 @@ class BaseAvatar:
             raise ValueError(f"unknown eye mode {mode!r}")
         brain = getattr(self, "eye_brain", None)
         if brain is None:
-            brain = self.eye_brain = EyeBrain(mode=mode)
+            brain = self.eye_brain = EyeBrain(mode=mode, frame_provider=self._shared_vision_frame)
         else:
             brain.set_mode(mode)
         # MuseTalk: bake/refresh when first needed lazily in paste_back; nothing here.
@@ -260,6 +260,25 @@ class BaseAvatar:
                 logger.debug("vision close failed", exc_info=True)
         self.vision_svc = None
 
+    def _shared_vision_frame(self):
+        """Return (jpeg_bytes_or_None, ts) while VisionService is active, else None."""
+        svc = getattr(self, "vision_svc", None)
+        if svc is None:
+            return None
+        try:
+            return svc.latest_jpeg()
+        except Exception:
+            return None
+
+    def get_vision_frame_bytes(self):
+        svc = getattr(self, "vision_svc", None)
+        if svc is None:
+            return None
+        try:
+            return svc.jpeg_bytes()
+        except Exception:
+            return None
+
     def get_vision_frame_b64(self):
         svc = getattr(self, "vision_svc", None)
         if svc is None:
@@ -268,6 +287,37 @@ class BaseAvatar:
             return svc.jpeg_b64()
         except Exception:
             return None
+
+    def capture_vision_snap_b64(self):
+        """[NYX-VISION v1.8.0] Fresh frame from VisionService, or a one-shot camera grab."""
+        import base64 as _b64
+        existing = self.get_vision_frame_b64()
+        if existing:
+            return existing
+        try:
+            from nyx_eyes import VisionService
+            raw = VisionService.snapshot_once()
+            if raw:
+                return _b64.b64encode(raw).decode("ascii")
+        except Exception as e:
+            logger.warning(f"[nyx-vision] snap failed: {e}")
+        return None
+
+    def get_vision_status(self) -> dict:
+        svc = getattr(self, "vision_svc", None)
+        if svc is None:
+            return {"on": False, "source": None, "frame_age_s": None, "stale": True}
+        try:
+            return svc.status()
+        except Exception:
+            return {"on": True, "source": None, "frame_age_s": None, "stale": True}
+
+    def get_sense_status(self) -> dict:
+        brain = getattr(self, "eye_brain", None)
+        eyes = brain.status() if brain is not None and hasattr(brain, "status") else {
+            "mode": self.get_eye_mode(), "source": None, "last_face_age_s": None
+        }
+        return {"eyes": eyes, "vision": self.get_vision_status()}
 
     def flush_talk(self):
         self.interrupt_gen += 1   # [NYX-HARD r4] invalidate any in-flight LLM stream

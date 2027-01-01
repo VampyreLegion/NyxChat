@@ -68,6 +68,16 @@
             width: calc(var(--fr-k, 1) * 100%); height: calc(var(--fr-k, 1) * 100% * var(--fr-ar, 1.1));
             object-fit: fill; transform: translate(calc(var(--fr-x, 0) * -1%), calc(var(--fr-y, 0) * -1%)); }
         .frame-mode:disabled { opacity: .4; cursor: not-allowed; }
+        /* [NYX-FEAT v1.8.0] live video caption overlay + compact vision preview */
+        .video-caption { position: absolute; left: 12px; right: 12px; bottom: 12px; padding: 6px 12px; border-radius: 8px;
+            background: rgba(10,14,26,0.72); color: #f8fafc; font-size: 0.92rem; line-height: 1.35; text-align: center;
+            pointer-events: none; opacity: 0; transition: opacity 0.25s ease; backdrop-filter: blur(4px); }
+        .video-caption.show { opacity: 1; }
+        body.kiosk-mode .video-caption { font-size: 1.08rem; bottom: 18px; }
+        .vision-meta { display: flex; align-items: center; gap: 6px; margin-top: 5px; font-size: 0.74rem; color: #64748b; }
+        .vision-thumb { display: none; width: 100%; max-height: 132px; object-fit: cover; border-radius: 6px; margin-top: 6px; background: #0f172a; }
+        .vision-thumb.show { display: block; }
+        #btnSnap.armed { background: #0f766e; border-color: #0f766e; color: #fff; }
         .session-badge { font-size: 0.75rem; padding: 4px 10px; border-radius: 20px; }
         .connected { background: #d1fae5; color: #065f46; }
         .disconnected { background: #fee2e2; color: #991b1b; }
@@ -205,7 +215,7 @@
                             <button type="button" class="btn-outline-custom btn-sm frame-mode" data-frame="full" title="Square full-frame view as rendered by the engine">Full Face</button>
                             <button type="button" class="btn-outline-custom btn-sm frame-mode" data-frame="portrait" title="Nuance/Nuplex-style bust: 11:10 viewport, crown margin kept, chin low">Portrait</button>
                         </div>
-                        <div id="videoWrap"><video id="video" autoplay playsinline muted controls></video></div>
+                        <div id="videoWrap"><video id="video" autoplay playsinline muted controls></video><div id="videoCaption" class="video-caption"></div></div>
                         <div id="rxLevelWrap" style="margin-top:6px;height:8px;width:100%;background:rgba(255,255,255,.08);border-radius:4px;overflow:hidden;display:none"><div id="rxLevel" style="height:100%;width:0%;background:#35e0c2;transition:width 60ms"></div></div>
                         <div id="rxInfo" style="font-size:11px;opacity:.6;margin-top:2px"></div>
                         <button class="btn-outline-custom btn-sm" id="btnMute" onclick="const a=document.getElementById('audio');a.muted=!a.muted;this.innerHTML=a.muted?'🔇 Unmute voice':'🔊 Mute voice';" style="margin-top:6px">🔊 Mute voice</button>
@@ -216,7 +226,7 @@
 
             <!-- Subtitles (DataChannel) -->
             <div class="glass-card">
-                <div class="card-header d-flex align-items-center gap-1"><i class="bi bi-subtitles me-1"></i> Subtitles (DataChannel)<span class="thinking-badge" id="thinkingBadge"><span class="thinking-dot"></span>Thinking…</span><span class="ms-auto d-inline-flex gap-1"><button class="btn-outline-custom btn-sm py-0 px-2" onclick="copyTranscript()" title="Copy transcript"><i class="bi bi-clipboard"></i></button><button class="btn-outline-custom btn-sm py-0 px-2" onclick="downloadTranscript()" title="Download transcript (.txt)"><i class="bi bi-download"></i></button><button class="btn-outline-custom btn-sm py-0 px-2" id="btnKiosk" onclick="toggleKiosk()" title="Theater / kiosk view (Esc exits)"><i class="bi bi-arrows-fullscreen"></i></button></span></div>
+                <div class="card-header d-flex align-items-center gap-1"><i class="bi bi-subtitles me-1"></i> Subtitles (DataChannel)<span class="thinking-badge" id="thinkingBadge"><span class="thinking-dot"></span>Thinking…</span><span class="ms-auto d-inline-flex gap-1"><button class="btn-outline-custom btn-sm py-0 px-2" id="btnReplay" onclick="replayLastLine()" title="Replay last spoken line" disabled><i class="bi bi-volume-up"></i></button><button class="btn-outline-custom btn-sm py-0 px-2" onclick="copyTranscript()" title="Copy transcript"><i class="bi bi-clipboard"></i></button><button class="btn-outline-custom btn-sm py-0 px-2" onclick="downloadTranscript()" title="Download transcript (.txt)"><i class="bi bi-download"></i></button><button class="btn-outline-custom btn-sm py-0 px-2" id="btnKiosk" onclick="toggleKiosk()" title="Theater / kiosk view (Esc exits)"><i class="bi bi-arrows-fullscreen"></i></button></span></div>
                 <div class="card-body">
                     <div class="subtitle-list" id="subtitleContainer">
                         <div class="subtitle-empty">Subtitles will appear here after connecting...</div>
@@ -244,7 +254,13 @@
                         <div class="btn-group w-100" role="group" id="visionGroup">
                             <button type="button" class="btn-outline-custom btn-sm vision-mode" data-vis="off">Off</button>
                             <button type="button" class="btn-outline-custom btn-sm vision-mode" data-vis="on"><i class="bi bi-camera-video"></i> See the Room</button>
+                            <button type="button" class="btn-outline-custom btn-sm" id="btnSnap" onclick="toggleSnap()" title="Attach one camera snapshot to your next message only"><i class="bi bi-camera"></i> Snap</button>
                         </div>
+                        <div class="vision-meta">
+                            <span id="visionStatusText">Off</span>
+                            <button type="button" class="btn-outline-custom btn-sm py-0 px-2 ms-auto" id="btnVisPreview" onclick="toggleVisionPreview()" style="font-size:.72rem;display:none;">Preview</button>
+                        </div>
+                        <img id="visionPreview" class="vision-thumb" alt="Room camera preview">
                     </div>
                     <div class="mb-2">
                         <label class="form-label d-flex justify-content-between align-items-center">
@@ -357,12 +373,15 @@ function updateStatus(connected) {
 function setSessionId(sid) {
     sessionid = sid;
     document.getElementById('sessionIdDisplay').textContent = 'SID: ' + (sid || '-');
+    if (typeof updateVisionPolling === 'function') updateVisionPolling();
     // [NYX-EYES r12] eye mode is server-side per-session: re-apply saved choice on every connect
     if (sid) {
         const saved = localStorage.getItem('nyx_eye_mode');
         if (saved && saved !== 'off') setTimeout(() => setEyeMode(saved), 300);
         // [NYX-VISION v1.7.0] same treatment for the room feed
         if (localStorage.getItem('nyx_vision') === 'on') setTimeout(() => setVision(true), 600);
+    } else if (typeof setSnapArmed === 'function') {
+        setSnapArmed(false);
     }
 }
 
@@ -522,6 +541,34 @@ function setThinking(active) {   // [NYX-FEAT]
     if (el) el.classList.toggle('active', Boolean(active));
 }
 
+let _lastBotLine = '';
+let _nyxSpeaking = false;
+let _captionTimer = null;
+
+function showVideoCaption(text) {
+    const cap = document.getElementById('videoCaption');
+    if (!cap || !text) return;
+    cap.textContent = text;
+    cap.classList.add('show');
+    clearTimeout(_captionTimer);
+    _captionTimer = setTimeout(() => cap.classList.remove('show'), 5000);
+}
+
+function replayLastLine() {
+    if (!_lastBotLine || !sessionid) return;
+    fetch('/human', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            text: _lastBotLine,
+            type: 'echo',
+            interrupt: true,
+            preset: document.getElementById('chatPreset')?.value || '',
+            sessionid: String(sessionid),
+        }),
+    }).catch(() => showToast('Replay failed', 'danger'));
+}
+
 function displaySubtitle(data) {
     if (!data) return;
     if (data.status === 'thinking') {
@@ -529,8 +576,13 @@ function displaySubtitle(data) {
         return;
     }
     if (!data.text) return;
-    if (data.from !== 'user' && data.status === 'start') {
-        setThinking(false);
+    if (data.from !== 'user') {
+        if (data.status === 'start') {
+            _nyxSpeaking = true;
+            setThinking(false);
+        } else if (data.status === 'end') {
+            _nyxSpeaking = false;
+        }
     }
     // The server pushes a start/end event per sentence; only show start and user ASR results
     if (data.from !== 'user' && data.status !== 'start') return;
@@ -543,6 +595,12 @@ function displaySubtitle(data) {
     item.textContent = data.text;
     container.appendChild(item);
     container.scrollTop = container.scrollHeight;
+    if (data.from !== 'user') {
+        _lastBotLine = data.text;
+        const rbtn = document.getElementById('btnReplay');
+        if (rbtn) rbtn.disabled = false;
+        showVideoCaption(data.text);
+    }
 }
 
 // --- Text ---
@@ -557,10 +615,12 @@ function sendText() {
         displaySubtitle({ from: 'user', text });
         setThinking(true);
     }
+    const snap = (type === 'chat') && _snapArmed;
+    if (snap) setSnapArmed(false);
     fetch('/human', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, type, interrupt, preset: document.getElementById('chatPreset')?.value || '', sessionid: String(sessionid) }),
+        body: JSON.stringify({ text, type, interrupt, snap, preset: document.getElementById('chatPreset')?.value || '', sessionid: String(sessionid) }),
     }).then(r => r.json()).then(d => {
         console.log('human:', d);
         document.getElementById('txtMessage').value = '';
@@ -650,8 +710,9 @@ function toggleMic() {
         micRec.onend = () => stopMic();
     }
 
-    // Interrupt Nyx if she is mid-sentence when you start talking
-    if (document.getElementById('txtInterrupt').checked) {
+    // One-step barge-in: stop Nyx mid-sentence when speaking or Interrupt is checked
+    if (_nyxSpeaking || document.getElementById('txtInterrupt').checked) {
+        _nyxSpeaking = false;
         interrupt();
     }
     try {
@@ -740,13 +801,27 @@ document.getElementById('txtMessage')?.addEventListener('keydown', (e) => {
 });
 
 // --- Persona / voice presets ---
+let _presetsMap = {};
+function applyPresetDefaults(presetId) {
+    const p = _presetsMap[presetId];
+    if (!p) return;
+    if (p.framing && (p.framing !== 'portrait' || _framing)) {
+        localStorage.setItem('nyx_frame_mode', p.framing);
+        if (typeof applyFrameMode === 'function') applyFrameMode();
+    }
+    if (p.eyes && sessionid) setEyeMode(p.eyes);
+    if (typeof p.vision === 'boolean' && sessionid) setVision(p.vision);
+}
 function loadPresets() {
     const sel = document.getElementById('chatPreset');
     if (!sel) return;
     fetch('/api/presets').then(r => r.json()).then(d => {
         applyPresets((d.data && d.data.presets) || []);
     }).catch(() => {});
-    sel.addEventListener('change', () => localStorage.setItem('nyx_preset', sel.value));
+    sel.addEventListener('change', () => {
+        localStorage.setItem('nyx_preset', sel.value);
+        applyPresetDefaults(sel.value);
+    });
 }
 
 // --- Recording gallery (DOM-safe rendering) ---
@@ -800,8 +875,10 @@ function applyPresets(presets) {
     const sel = document.getElementById('chatPreset');
     if (!sel) return;
     const prev = sel.value || localStorage.getItem('nyx_preset') || '';
+    _presetsMap = {};
     sel.textContent = '';
     presets.forEach(p => {
+        _presetsMap[p.id] = p;
         const opt = document.createElement('option');
         opt.value = p.id;
         opt.textContent = p.label;
@@ -969,7 +1046,66 @@ document.querySelectorAll('.eye-mode').forEach(b =>
 // connect lives in setSessionId() (r13: the old tryRestore poll loop double-fired POST /set_eyes)
 markEyeMode(localStorage.getItem('nyx_eye_mode') || 'off');
 
-// --- [NYX-VISION v1.7.0] room webcam feed to the AGI brain -------------------
+// --- [NYX-VISION v1.7.0/v1.8.0] room feed, preview, status & one-shot snap ---
+let _snapArmed = false;
+let _visActive = false;
+let _visPreviewOpen = false;
+let _visPollTimer = null;
+
+function setSnapArmed(on) {
+    _snapArmed = !!on;
+    const btn = document.getElementById('btnSnap');
+    if (btn) btn.classList.toggle('armed', _snapArmed);
+}
+function toggleSnap() {
+    if (!sessionid) { showToast('Connect first to snap a frame.', 'warning'); return; }
+    setSnapArmed(!_snapArmed);
+    showToast(_snapArmed ? 'Camera snapshot will attach to your next chat message.' : 'Snapshot cancelled.', 'success');
+}
+function toggleVisionPreview() {
+    _visPreviewOpen = !_visPreviewOpen;
+    const img = document.getElementById('visionPreview');
+    const btn = document.getElementById('btnVisPreview');
+    if (img) img.classList.toggle('show', _visPreviewOpen && _visActive);
+    if (btn) btn.textContent = _visPreviewOpen ? 'Hide' : 'Preview';
+    if (_visPreviewOpen && _visActive && sessionid && img) {
+        img.src = '/api/vision/frame?sessionid=' + encodeURIComponent(sessionid) + '&t=' + Date.now();
+    }
+}
+function pollVision() {
+    const label = document.getElementById('visionStatusText');
+    const pbtn = document.getElementById('btnVisPreview');
+    const img = document.getElementById('visionPreview');
+    if (!sessionid || !_visActive) {
+        if (label) label.textContent = _visActive ? 'Waiting for connection…' : 'Off';
+        if (pbtn) pbtn.style.display = 'none';
+        if (img) img.classList.remove('show');
+        return;
+    }
+    if (pbtn) pbtn.style.display = 'inline-block';
+    fetch('/api/vision/status?sessionid=' + encodeURIComponent(sessionid))
+        .then(r => r.json()).then(d => {
+            if (!d || d.code !== 0 || !d.data) return;
+            const s = d.data;
+            if (!s.on) { if (label) label.textContent = 'Off'; return; }
+            const age = (s.frame_age_s === null || s.frame_age_s === undefined) ? 'warming…' : s.frame_age_s.toFixed(1) + 's ago';
+            if (label) label.textContent = (s.stale ? 'stale' : 'live') + ' · ' + (s.source || '?') + ' · ' + age;
+        }).catch(() => {});
+    if (_visPreviewOpen && img) {
+        img.classList.add('show');
+        img.src = '/api/vision/frame?sessionid=' + encodeURIComponent(sessionid) + '&t=' + Date.now();
+    }
+}
+function updateVisionPolling() {
+    clearInterval(_visPollTimer);
+    _visPollTimer = null;
+    if (sessionid && _visActive) {
+        pollVision();
+        _visPollTimer = setInterval(pollVision, 2000);
+    } else {
+        pollVision();
+    }
+}
 function setVision(on) {
     if (!sessionid) { showToast('Connect first — vision is per session.', 'warning'); return; }
     markVision(on);
@@ -979,23 +1115,32 @@ function setVision(on) {
         body: JSON.stringify({ sessionid: String(sessionid), on: !!on }),
     }).then(r => r.json()).then(d => {
         if (d.code !== 0) { showToast('Vision failed: ' + (d.msg || 'error'), 'danger'); markVision(false);
-            localStorage.setItem('nyx_vision', 'off'); return; }   // r14: don't retry a broken camera every reconnect
+            localStorage.setItem('nyx_vision', 'off'); updateVisionPolling(); return; }   // r14: don't retry a broken camera every reconnect
         localStorage.setItem('nyx_vision', on ? 'on' : 'off');
-        markVision(d.data.vision === 'on');
-        showToast(d.data.vision === 'on' ? 'Vision on — she can see the room now.' : 'Vision off.', 'success');
+        const active = d.data.vision === 'on';
+        markVision(active);
+        updateVisionPolling();
+        showToast(active ? 'Vision on — she can see the room now.' : 'Vision off.', 'success');
     }).catch(() => { showToast('Vision request failed', 'danger'); markVision(false);
-        localStorage.setItem('nyx_vision', 'off'); });
+        localStorage.setItem('nyx_vision', 'off'); updateVisionPolling(); });
 }
 function markVision(on) {
+    _visActive = !!on;
     document.querySelectorAll('.vision-mode').forEach(b => {
-        const active = (b.dataset.vis === 'on') === !!on;
+        const active = (b.dataset.vis === 'on') === _visActive;
         b.classList.toggle('btn-primary-custom', active);
         b.classList.toggle('btn-outline-custom', !active);
     });
+    if (!_visActive) {
+        _visPreviewOpen = false;
+        const pbtn = document.getElementById('btnVisPreview');
+        if (pbtn) pbtn.textContent = 'Preview';
+    }
 }
 document.querySelectorAll('.vision-mode').forEach(b =>
     b.addEventListener('click', () => setVision(b.dataset.vis === 'on')));
 markVision(localStorage.getItem('nyx_vision') === 'on');
+updateVisionPolling();
 
 loadPresets();
 </script>

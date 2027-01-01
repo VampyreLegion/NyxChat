@@ -74,12 +74,20 @@ def load_presets(force_reload: bool = False) -> dict:
                 for pid, cfg in items.items():
                     if not isinstance(cfg, dict) or not str(cfg.get("prompt") or "").strip():
                         continue
-                    loaded[str(pid)] = {
+                    entry = {
                         "label": str(cfg.get("label") or pid),
                         "prompt": str(cfg["prompt"]).strip(),
                         "voice": str(cfg.get("voice") or "").strip(),
                         "speed": _clamp_speed(cfg.get("speed", 1.0)),   # [NYX-FEAT v1.5.0]
                     }
+                    # [NYX-FEAT v1.8.0] optional per-preset UI defaults
+                    if cfg.get("framing") in ("full", "portrait"):
+                        entry["framing"] = cfg["framing"]
+                    if cfg.get("eyes") in ("off", "procedural", "camera"):
+                        entry["eyes"] = cfg["eyes"]
+                    if isinstance(cfg.get("vision"), bool):
+                        entry["vision"] = cfg["vision"]
+                    loaded[str(pid)] = entry
     except Exception as e:
         logger.warning(f"presets.yaml load failed, using default prompt: {e}")
     _PRESETS_CACHE = loaded or dict(_DEFAULT_PRESETS)
@@ -197,13 +205,14 @@ def llm_response(message, avatar_session: 'BaseAvatar', datainfo: dict = None):
             + [{'role': 'user', 'content': message}]
         )
 
-        # [NYX-VISION v1.7.0] Vision On -> attach the freshest room frame so the
-        # vision-LLM sees what Legion is talking about / holding up.
-        img_b64 = None
-        try:
-            img_b64 = avatar_session.get_vision_frame_b64()
-        except Exception:
-            img_b64 = None
+        # [NYX-VISION v1.7.0/v1.8.0] Prefer a one-shot snap passed in datainfo;
+        # otherwise attach the freshest VisionService room frame when Vision is on.
+        img_b64 = datainfo.get('vision_frame_b64')
+        if not img_b64:
+            try:
+                img_b64 = avatar_session.get_vision_frame_b64()
+            except Exception:
+                img_b64 = None
         if img_b64:
             messages[-1] = {'role': 'user', 'content': [
                 {'type': 'text', 'text': message},

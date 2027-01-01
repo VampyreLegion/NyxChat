@@ -99,6 +99,10 @@ async def human(request):
         if params['type'] == 'echo':
             avatar_session.put_msg_txt(params['text'], datainfo)
         elif params['type'] == 'chat':
+            if params.get('snap') and hasattr(avatar_session, 'capture_vision_snap_b64'):
+                snap_b64 = await asyncio.to_thread(avatar_session.capture_vision_snap_b64)
+                if snap_b64:
+                    datainfo['vision_frame_b64'] = snap_b64
             llm_response = request.app.get("llm_response")
             if llm_response:
                 asyncio.get_event_loop().run_in_executor(
@@ -142,10 +146,43 @@ async def set_vision(request):
         ok = await asyncio.to_thread(avatar_session.set_vision, on)
         if on and not ok:
             return json_error("vision unavailable (no camera)")
-        return json_ok(data={"vision": "on" if ok and on else "off"})
+        status = avatar_session.get_vision_status() if hasattr(avatar_session, 'get_vision_status') else {}
+        return json_ok(data={"vision": "on" if ok and on else "off", **status})
     except Exception as e:
         logger.exception('set_vision exception:')
         return json_error(str(e))
+
+
+async def vision_status(request):
+    """[NYX-VISION v1.8.0] GET /api/vision/status?sessionid=... -> {on, source, frame_age_s, stale}."""
+    try:
+        sessionid = request.query.get('sessionid', '')
+        avatar_session = get_session(request, sessionid)
+        if avatar_session is None:
+            return json_error("session not found")
+        data = avatar_session.get_vision_status() if hasattr(avatar_session, 'get_vision_status') else {
+            "on": False, "source": None, "frame_age_s": None, "stale": True
+        }
+        return json_ok(data=data)
+    except Exception as e:
+        logger.exception('vision_status exception:')
+        return json_error(str(e))
+
+
+async def vision_frame(request):
+    """[NYX-VISION v1.8.0] GET /api/vision/frame?sessionid=... -> latest JPEG thumbnail or 204."""
+    try:
+        sessionid = request.query.get('sessionid', '')
+        avatar_session = get_session(request, sessionid)
+        if avatar_session is None:
+            return web.Response(status=404, text="session not found")
+        raw = avatar_session.get_vision_frame_bytes() if hasattr(avatar_session, 'get_vision_frame_bytes') else None
+        if not raw:
+            return web.Response(status=204)
+        return web.Response(body=raw, content_type="image/jpeg", headers={"Cache-Control": "no-store"})
+    except Exception as e:
+        logger.exception('vision_frame exception:')
+        return web.Response(status=500, text=str(e))
 
 
 async def get_framing(request):
@@ -204,22 +241,42 @@ async def clear_chat(request):
 
 
 async def humanaudio(request):
-    """Upload an audio file"""
+    """Upload an audio file (streamed with size cap)"""
+    max_bytes = max(1, int(os.getenv("NYX_MAX_AUDIO_MB", "25"))) * 1024 * 1024
     try:
-        form = await request.post()
-        sessionid = str(form.get('sessionid', ''))
-        fileobj = form["file"]
-        filebytes = fileobj.file.read()
-
-        datainfo = {}
+        reader = await request.multipart()
+        sessionid = ''
+        chunks = []
+        total = 0
+        got_file = False
+        while True:
+            part = await reader.next()
+            if part is None:
+                break
+            if part.name == 'sessionid':
+                sessionid = (await part.text()).strip()
+            elif part.name == 'file':
+                got_file = True
+                while True:
+                    chunk = await part.read_chunk(65536)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > max_bytes:
+                        return web.Response(status=413, text=f"audio file exceeds {max_bytes // (1024 * 1024)} MB limit")
+                    chunks.append(chunk)
+        if not got_file:
+            return json_error("missing audio file")
 
         avatar_session = get_session(request, sessionid)
         if avatar_session is None:
             return json_error("session not found")
+        filebytes = b"".join(chunks)
+        del chunks
         # decode/resample time scales with audio length - run in the default thread pool to keep the event loop free;
         # serial per session, parallel across sessions
         loop = asyncio.get_event_loop()
-        await loop.run_in_executor(None, _put_audio_file_serialized, avatar_session, filebytes, datainfo)
+        await loop.run_in_executor(None, _put_audio_file_serialized, avatar_session, filebytes, {})
         return json_ok()
     except Exception as e:
         logger.exception('humanaudio exception:')
@@ -329,6 +386,8 @@ async def admin_sessions(request):
                     "speaking": avatar_session.is_speaking() if hasattr(avatar_session, 'is_speaking') else False,
                     "recording": getattr(avatar_session, 'recording', False),
                 }
+                if hasattr(avatar_session, 'get_sense_status'):
+                    s_data.update(avatar_session.get_sense_status())
                 if s_opt:
                     s_data.update({
                         "model": getattr(s_opt, "model", ""),
@@ -359,24 +418,27 @@ def set_build_info(version: str, tag: str):
     BUILD.update({"version": version, "tag": tag})
 
 
+def _serialize_presets(items: dict) -> list:
+    out = []
+    for pid, cfg in items.items():
+        row = {"id": pid, "label": cfg["label"], "voice": cfg.get("voice", ""), "speed": cfg.get("speed", 1.0)}
+        for k in ("framing", "eyes", "vision"):
+            if k in cfg:
+                row[k] = cfg[k]
+        out.append(row)
+    return out
+
+
 async def get_presets(request):
     """[NYX-FEAT v1.4.0] GET /api/presets - persona/voice presets from presets.yaml."""
     from llm import load_presets
-    presets = [
-        {"id": pid, "label": cfg["label"], "voice": cfg.get("voice", ""), "speed": cfg.get("speed", 1.0)}
-        for pid, cfg in load_presets().items()
-    ]
-    return json_ok(data={"presets": presets})
+    return json_ok(data={"presets": _serialize_presets(load_presets())})
 
 
 async def reload_presets(request):
     """[NYX-FEAT v1.5.0] POST /api/presets/reload - hot-reload presets.yaml without restart."""
     from llm import load_presets
-    presets = [
-        {"id": pid, "label": cfg["label"], "voice": cfg.get("voice", ""), "speed": cfg.get("speed", 1.0)}
-        for pid, cfg in load_presets(force_reload=True).items()
-    ]
-    return json_ok(data={"presets": presets})
+    return json_ok(data={"presets": _serialize_presets(load_presets(force_reload=True))})
 
 
 def _record_dir(request) -> str:
@@ -445,6 +507,8 @@ def setup_routes(app):
     app.router.add_post("/chat/clear", clear_chat)   # [NYX-FEAT]
     app.router.add_post("/set_eyes", set_eyes)   # [NYX-EYES v1.6.0]
     app.router.add_post("/set_vision", set_vision)   # [NYX-VISION v1.7.0]
+    app.router.add_get("/api/vision/status", vision_status)   # [NYX-VISION v1.8.0]
+    app.router.add_get("/api/vision/frame", vision_frame)   # [NYX-VISION v1.8.0]
     app.router.add_post("/is_speaking", is_speaking)
     app.router.add_get("/api/admin/config", admin_config)
     app.router.add_get("/api/admin/sessions", admin_sessions)

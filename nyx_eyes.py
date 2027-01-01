@@ -97,9 +97,10 @@ class EyeBrain:
     """Synthetic + camera-driven eye state generator (engine-agnostic, integer
     openness/gaze per frame). Frame-rate assumed 25 fps for timing math."""
 
-    def __init__(self, fps=25, mode="procedural"):
+    def __init__(self, fps=25, mode="procedural", frame_provider=None):
         self.fps = fps
         self.mode = mode
+        self._frame_provider = frame_provider
         self.lock = threading.Lock()
         # blink scheduling
         self._next_blink_t = time.time() + random.uniform(1.5, 3.0)
@@ -127,9 +128,9 @@ class EyeBrain:
         if mode == self.mode:
             return
         self.mode = mode
-        if mode == "camera" and self._camera is None:
+        if mode == "camera" and self._cam_thread is None:
             self._start_camera()
-        elif mode != "camera" and self._camera is not None:
+        elif mode != "camera" and (self._cam_thread is not None or self._camera is not None):
             self._stop_camera()
 
     def state(self, frame_idx):
@@ -186,6 +187,31 @@ class EyeBrain:
         self._gaze = self._gaze + (desired - self._gaze) * 0.12
 
     # ---- camera ------------------------------------------------------------
+    def _open_own_source(self):
+        # [NYX-EYES r14] The C615 allows ONE opener: ride the photo-booth's
+        # shared MJPEG stream when the booth is up; only then open the
+        # device directly (video0 first, MJPG, verified reads — video1 is
+        # the metadata node: opens but never yields frames).
+        if VisionService._booth_alive():
+            self._cam_src = "booth"
+            self._camera = None
+            logger.info("[nyx-eyes] follow-me using shared photo-booth stream")
+            return True
+        for dev in (0, 1):
+            c = cv2.VideoCapture(dev)
+            if not c.isOpened():
+                c.release()
+                continue
+            c.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+            c.set(cv2.CAP_PROP_FRAME_WIDTH, 320)
+            c.set(cv2.CAP_PROP_FRAME_HEIGHT, 240)
+            if any(c.read()[0] for _ in range(3)):
+                self._cam_src = "direct"
+                self._camera = c
+                return True
+            c.release()
+        return False
+
     def _start_camera(self):
         try:
             from mediapipe.tasks import python as mtp
@@ -201,37 +227,20 @@ class EyeBrain:
                 output_face_blendshapes=True,
                 min_face_detection_confidence=0.5)
             self._mp_face = mptv.FaceLandmarker.create_from_options(opts)
-            # [NYX-EYES r14] The C615 allows ONE opener: ride the photo-booth's
-            # shared MJPEG stream when the booth is up; only then open the
-            # device directly (video0 first, MJPG, verified reads — video1 is
-            # the metadata node: opens but never yields frames).
-            if VisionService._booth_alive():
-                self._cam_src = "booth"
-                logger.info("[nyx-eyes] follow-me using shared photo-booth stream")
-            else:
-                cap = None
-                for dev in (0, 1):
-                    c = cv2.VideoCapture(dev)
-                    if not c.isOpened():
-                        c.release()
-                        continue
-                    c.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-                    c.set(cv2.CAP_PROP_FRAME_WIDTH, 320)
-                    c.set(cv2.CAP_PROP_FRAME_HEIGHT, 240)
-                    if any(c.read()[0] for _ in range(3)):
-                        cap = c
-                        break
-                    c.release()
-                if cap is None:
-                    logger.warning("[nyx-eyes] webcam not available — staying in procedural behaviour")
-                    try:
-                        self._mp_face.close()
-                    except Exception:
-                        pass
-                    self._mp_face = None
-                    return
-                self._cam_src = "direct"
-                self._camera = cap
+            # [NYX-VISION v1.8.0] If VisionService is active on this session,
+            # reuse its decoded frame stream instead of opening a second reader.
+            if self._frame_provider is not None and self._frame_provider() is not None:
+                self._cam_src = "shared"
+                self._camera = None
+                logger.info("[nyx-eyes] follow-me sharing VisionService camera stream")
+            elif not self._open_own_source():
+                logger.warning("[nyx-eyes] webcam not available — staying in procedural behaviour")
+                try:
+                    self._mp_face.close()
+                except Exception:
+                    pass
+                self._mp_face = None
+                return
             self._cam_stop.clear()
             self._cam_thread = threading.Thread(target=self._cam_loop, daemon=True)
             self._cam_thread.start()
@@ -244,6 +253,7 @@ class EyeBrain:
                 except Exception:
                     pass
             self._camera = None
+            self._cam_src = None
             self._mp_face = None
 
     def _stop_camera(self):
@@ -290,31 +300,73 @@ class EyeBrain:
                         [_clampf(yaw, -1, 1), _clampf(-pitch, -1, 1)], np.float32)
                     self._last_face_t = time.time()
 
+        last_shared_t = 0.0
+        def _consume_jpeg(jpeg):
+            frame = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+            if frame is not None:
+                consume(frame)
+
         try:
-            if self._cam_src == "booth":
-                for jpeg in _iter_mjpeg(VisionService.BOOTH_URL, self._cam_stop):
-                    if jpeg is None:      # [NYX-VISION r15] drop notice, not a frame
+            while not self._cam_stop.is_set():
+                # [NYX-VISION v1.8.0] Always prefer VisionService's shared frame
+                # cache when active so only one camera/MJPEG reader runs.
+                shared = self._frame_provider() if self._frame_provider is not None else None
+                if shared is not None:
+                    if self._camera is not None:
+                        try:
+                            self._camera.release()
+                        except Exception:
+                            pass
+                        self._camera = None
+                    self._cam_src = "shared"
+                    jpeg, ts = shared
+                    if jpeg is not None and ts != last_shared_t:
+                        last_shared_t = ts
+                        try:
+                            _consume_jpeg(jpeg)
+                        except Exception as e:
+                            logger.debug("[nyx-eyes] shared frame step skipped: %s", e)
+                    self._cam_stop.wait(0.05)
+                    continue
+
+                if self._cam_src == "shared" or (self._cam_src == "direct" and self._camera is None):
+                    if not self._open_own_source():
+                        self._cam_stop.wait(1.0)
                         continue
-                    try:
-                        frame = cv2.imdecode(np.frombuffer(jpeg, np.uint8),
-                                             cv2.IMREAD_COLOR)
-                        if frame is not None:
-                            consume(frame)
-                    except Exception as e:
-                        logger.debug("[nyx-eyes] camera loop step skipped: %s", e)
-            else:
-                while not self._cam_stop.is_set():
+
+                if self._cam_src == "booth":
+                    for jpeg in _iter_mjpeg(VisionService.BOOTH_URL, self._cam_stop):
+                        if self._frame_provider is not None and self._frame_provider() is not None:
+                            self._cam_src = "shared"
+                            break
+                        if jpeg is None:      # [NYX-VISION r15] drop notice, not a frame
+                            continue
+                        try:
+                            _consume_jpeg(jpeg)
+                        except Exception as e:
+                            logger.debug("[nyx-eyes] camera loop step skipped: %s", e)
+                else:
                     try:
                         ok, frame = self._camera.read()
                         if ok:
                             consume(frame)
                         else:
-                            time.sleep(0.1)
+                            self._cam_stop.wait(0.1)
                     except Exception as e:
                         logger.debug("[nyx-eyes] camera loop step skipped: %s", e)
-                    time.sleep(0.05)
+                    self._cam_stop.wait(0.05)
         except Exception as e:
             logger.debug("[nyx-eyes] camera loop ended: %s", e)
+
+    def status(self) -> dict:
+        with self.lock:
+            last_t = self._last_face_t
+        age = round(time.time() - last_t, 2) if last_t > 0 else None
+        return {
+            "mode": self.mode,
+            "source": self._cam_src if self.mode == "camera" else None,
+            "last_face_age_s": age,
+        }
 
     def close(self):
         self._stop_camera()
@@ -608,9 +660,9 @@ class VisionService:
             self._store(jpeg)
 
     def _loop_direct(self):
-        # [NYX-VISION r15] booth re-probe on its OWN clock: self._t is a frame
-        # freshness stamp updated by _store(), so gating on it never fired.
-        last_probe = 0.0
+        # [NYX-VISION r15/v1.8.0] booth re-probe on its OWN clock starting now,
+        # so we don't fire an extra probe immediately after demoting.
+        last_probe = time.time()
         while not self._stop.is_set():
             try:
                 ok, frame = self._cap.read()
@@ -637,13 +689,72 @@ class VisionService:
                     return
             self._stop.wait(0.5)
 
-    def jpeg_b64(self) -> Optional[str]:
-        """Most recent room frame as base64 JPEG, or None if stale/absent."""
-        import base64 as _b64
+    def latest_jpeg(self) -> tuple:
+        """Return (jpeg_bytes_or_None, timestamp) for shared consumers."""
+        with self._lock:
+            return self._jpeg, self._t
+
+    def jpeg_bytes(self) -> Optional[bytes]:
+        """Most recent fresh room frame as raw JPEG bytes, or None if stale/absent."""
         with self._lock:
             if self._jpeg is None or (time.time() - self._t) > self.MAX_AGE_S:
                 return None
-            return _b64.b64encode(self._jpeg).decode("ascii")
+            return self._jpeg
+
+    def jpeg_b64(self) -> Optional[str]:
+        """Most recent room frame as base64 JPEG, or None if stale/absent."""
+        import base64 as _b64
+        raw = self.jpeg_bytes()
+        if raw is None:
+            return None
+        return _b64.b64encode(raw).decode("ascii")
+
+    def status(self) -> dict:
+        with self._lock:
+            has_frame = self._jpeg is not None
+            t = self._t
+            mode = self._mode
+        age = round(time.time() - t, 2) if has_frame and t > 0 else None
+        return {
+            "on": True,
+            "source": mode,
+            "frame_age_s": age,
+            "stale": (age is None) or (age > self.MAX_AGE_S),
+        }
+
+    @classmethod
+    def snapshot_once(cls, width: int = 1280, height: int = 720, timeout_s: float = 4.0) -> Optional[bytes]:
+        """[NYX-VISION v1.8.0] Grab a single JPEG frame (booth stream first,
+        then direct camera fallback) without leaving Vision running."""
+        if cls._booth_alive():
+            stop = threading.Event()
+            deadline = time.time() + timeout_s
+            try:
+                for jpeg in _iter_mjpeg(cls.BOOTH_URL, stop):
+                    if jpeg is not None:
+                        return jpeg
+                    if time.time() >= deadline:
+                        break
+            finally:
+                stop.set()
+        for dev in (0, 1):
+            cap = cv2.VideoCapture(dev)
+            if not cap.isOpened():
+                cap.release()
+                continue
+            try:
+                cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+                for _ in range(3):
+                    ok, frame = cap.read()
+                    if ok:
+                        ok2, b = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
+                        if ok2:
+                            return b.tobytes()
+            finally:
+                cap.release()
+        return None
 
     def close(self):
         self._stop.set()
