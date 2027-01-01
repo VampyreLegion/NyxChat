@@ -137,7 +137,9 @@ async def set_vision(request):
         if avatar_session is None:
             return json_error("session not found")
         on = bool(params.get('on', True))
-        ok = avatar_session.set_vision(on)
+        # VisionService init probes the booth (2 s) and may open the camera —
+        # keep the event loop free ([NYX-VISION r14]).
+        ok = await asyncio.to_thread(avatar_session.set_vision, on)
         if on and not ok:
             return json_error("vision unavailable (no camera)")
         return json_ok(data={"vision": "on" if ok and on else "off"})

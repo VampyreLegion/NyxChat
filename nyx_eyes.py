@@ -58,6 +58,39 @@ class _Blink:
         return math.sin(math.pi * t) ** 0.7   # fast close, brief hold, softer open
 
 
+def _iter_mjpeg(url, stop):
+    """[NYX-VISION r14] Yield complete JPEGs from an MJPEG endpoint until stop.
+    Shared by VisionService (room feed) and EyeBrain (follow-me camera) so all
+    consumers ride the photo-booth's single-opener C615 stream when it's up."""
+    import urllib.request
+    while not stop.is_set():
+        try:
+            req = urllib.request.Request(url, headers={"X-Nyx-Stream": "1"})
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                buf = b""
+                while not stop.is_set():
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    buf += chunk
+                    if len(buf) > 4 << 20:
+                        s0 = buf.find(b"\xff\xd8")
+                        buf = buf[s0:] if 0 < s0 < (1 << 20) else b""
+                    while True:
+                        s = buf.find(b"\xff\xd8")
+                        if s < 0:
+                            buf = b""
+                            break
+                        e = buf.find(b"\xff\xd9", s)
+                        if e < 0:
+                            break
+                        yield buf[s:e + 2]
+                        buf = buf[e + 2:]
+        except Exception as e:
+            logger.debug("[nyx-vision] mjpeg stream %s dropped (%s) — retrying", url, e)
+            stop.wait(2.0)
+
+
 class EyeBrain:
     """Synthetic + camera-driven eye state generator (engine-agnostic, integer
     openness/gaze per frame). Frame-rate assumed 25 fps for timing math."""
@@ -79,6 +112,7 @@ class EyeBrain:
         self._viewer = np.zeros(2, np.float32)   # viewer head offset (yaw, pitch) norm
         self._last_face_t = 0.0
         self._camera = None
+        self._cam_src = None
         self._cam_thread = None
         self._cam_stop = threading.Event()
         self._mp_face = None
@@ -165,19 +199,37 @@ class EyeBrain:
                 output_face_blendshapes=True,
                 min_face_detection_confidence=0.5)
             self._mp_face = mptv.FaceLandmarker.create_from_options(opts)
-            cap = cv2.VideoCapture(0)
-            if not cap.isOpened():
-                logger.warning("[nyx-eyes] webcam not available — staying in procedural behaviour")
-                try:
-                    self._mp_face.close()
-                except Exception:
-                    pass
-                self._mp_face = None
-                return
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, 320)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 240)
-            cap.set(cv2.CAP_PROP_FPS, 15)
-            self._camera = cap
+            # [NYX-EYES r14] The C615 allows ONE opener: ride the photo-booth's
+            # shared MJPEG stream when the booth is up; only then open the
+            # device directly (video0 first, MJPG, verified reads — video1 is
+            # the metadata node: opens but never yields frames).
+            if VisionService._booth_alive():
+                self._cam_src = "booth"
+                logger.info("[nyx-eyes] follow-me using shared photo-booth stream")
+            else:
+                cap = None
+                for dev in (0, 1):
+                    c = cv2.VideoCapture(dev)
+                    if not c.isOpened():
+                        c.release()
+                        continue
+                    c.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+                    c.set(cv2.CAP_PROP_FRAME_WIDTH, 320)
+                    c.set(cv2.CAP_PROP_FRAME_HEIGHT, 240)
+                    if any(c.read()[0] for _ in range(3)):
+                        cap = c
+                        break
+                    c.release()
+                if cap is None:
+                    logger.warning("[nyx-eyes] webcam not available — staying in procedural behaviour")
+                    try:
+                        self._mp_face.close()
+                    except Exception:
+                        pass
+                    self._mp_face = None
+                    return
+                self._cam_src = "direct"
+                self._camera = cap
             self._cam_stop.clear()
             self._cam_thread = threading.Thread(target=self._cam_loop, daemon=True)
             self._cam_thread.start()
@@ -212,34 +264,53 @@ class EyeBrain:
 
     def _cam_loop(self):
         # Head pose proxy from FaceLandmarker (VIDEO mode): nose tip vs eye
-        # centre geometry in normalised coords.
+        # centre geometry in normalised coords. Frames come from the shared
+        # booth stream or the direct device ([NYX-EYES r14]).
         NOSE, LE, RE = 1, 33, 263
         t0 = time.monotonic()
         last_ts = -1
-        while not self._cam_stop.is_set():
-            try:
-                ok, frame = self._camera.read()
-                if not ok:
-                    time.sleep(0.1)
-                    continue
-                rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
-                ts_ms = max(last_ts + 1, int((time.monotonic() - t0) * 1000))
-                last_ts = ts_ms
-                res = self._mp_face.detect_for_video(mp_img, ts_ms)
-                if res.face_landmarks:
-                    lm = res.face_landmarks[0]
-                    ex = (lm[LE].x + lm[RE].x) / 2
-                    ey = (lm[LE].y + lm[RE].y) / 2
-                    yaw = (lm[NOSE].x - ex) * 4.0
-                    pitch = (lm[NOSE].y - ey) * 5.0
-                    with self.lock:
-                        self._viewer = np.array(
-                            [_clampf(yaw, -1, 1), _clampf(-pitch, -1, 1)], np.float32)
-                        self._last_face_t = time.time()
-            except Exception as e:
-                logger.debug("[nyx-eyes] camera loop step skipped: %s", e)
-            time.sleep(0.05)
+
+        def consume(frame):
+            nonlocal last_ts
+            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+            ts_ms = max(last_ts + 1, int((time.monotonic() - t0) * 1000))
+            last_ts = ts_ms
+            res = self._mp_face.detect_for_video(mp_img, ts_ms)
+            if res.face_landmarks:
+                lm = res.face_landmarks[0]
+                ex = (lm[LE].x + lm[RE].x) / 2
+                ey = (lm[LE].y + lm[RE].y) / 2
+                yaw = (lm[NOSE].x - ex) * 4.0
+                pitch = (lm[NOSE].y - ey) * 5.0
+                with self.lock:
+                    self._viewer = np.array(
+                        [_clampf(yaw, -1, 1), _clampf(-pitch, -1, 1)], np.float32)
+                    self._last_face_t = time.time()
+
+        try:
+            if self._cam_src == "booth":
+                for jpeg in _iter_mjpeg(VisionService.BOOTH_URL, self._cam_stop):
+                    try:
+                        frame = cv2.imdecode(np.frombuffer(jpeg, np.uint8),
+                                             cv2.IMREAD_COLOR)
+                        if frame is not None:
+                            consume(frame)
+                    except Exception as e:
+                        logger.debug("[nyx-eyes] camera loop step skipped: %s", e)
+            else:
+                while not self._cam_stop.is_set():
+                    try:
+                        ok, frame = self._camera.read()
+                        if ok:
+                            consume(frame)
+                        else:
+                            time.sleep(0.1)
+                    except Exception as e:
+                        logger.debug("[nyx-eyes] camera loop step skipped: %s", e)
+                    time.sleep(0.05)
+        except Exception as e:
+            logger.debug("[nyx-eyes] camera loop ended: %s", e)
 
     def close(self):
         self._stop_camera()
@@ -381,6 +452,11 @@ class MuseEyeRenderer:
             else:
                 dx = (ec[0] + ux * amp) - ic[0]          # re-centre + gaze
                 dy = (ec[1] + uy * amp) - ic[1]
+            # [NYX-EYES r14] cap the shift: a noisy landmark bake must not be
+            # able to smear BORDER_REPLICATE stripes across the whole eye patch.
+            lim = 0.4 * lm["span"]
+            dx = _clampf(dx, -lim, lim)
+            dy = _clampf(dy, -lim, lim)
             x0, y0 = pts.min(0).astype(int)
             x1, y1 = pts.max(0).astype(int)
             x0, y0 = max(0, x0 - 2), max(0, y0 - 2)
@@ -453,6 +529,7 @@ class VisionService:
         self._jpeg: Optional[bytes] = None
         self._t = 0.0
         self._cap = None
+        self._w, self._h = width, height
         self._mode = "booth" if self._booth_alive() else "direct"
         if self._mode == "direct":
             self._cap = self._open_direct(width, height)   # raises if no real camera
@@ -498,39 +575,28 @@ class VisionService:
             logger.info("[nyx-vision] first room frame cached (%d KB)", len(jpeg) // 1024)
 
     def _loop(self):
-        if self._mode == "booth":
-            self._loop_http()
-        else:
-            self._loop_direct()
+        # [NYX-VISION r14] outer loop so a dead booth can demote to direct and
+        # a revived booth can pull direct mode back onto the shared feed.
+        while not self._stop.is_set():
+            if self._mode == "booth":
+                self._loop_http()
+            else:
+                self._loop_direct()
 
     def _loop_http(self):
-        import urllib.request
-        while not self._stop.is_set():
+        for jpeg in _iter_mjpeg(self.BOOTH_URL, self._stop):
+            self._store(jpeg)
+            if self._stop.is_set():
+                return
+        # stream generator exited via stop
+        if not self._stop.is_set() and time.time() - self._t > 30:
+            # booth long-dead: demote to a direct camera if one is free
             try:
-                req = urllib.request.Request(
-                    self.BOOTH_URL, headers={"X-NyxChat-Vision": "1"})
-                with urllib.request.urlopen(req, timeout=10) as resp:
-                    buf = b""
-                    while not self._stop.is_set():
-                        chunk = resp.read(65536)
-                        if not chunk:
-                            break
-                        buf += chunk
-                        # extract complete JPEG parts (MJPEG multipart)
-                        while True:
-                            s = buf.find(b"\xff\xd8")
-                            if s < 0:
-                                break
-                            e = buf.find(b"\xff\xd9", s)
-                            if e < 0:
-                                break
-                            self._store(buf[s:e + 2])
-                            buf = buf[e + 2:]
-                            if len(buf) > 4 << 20:
-                                buf = b""
-            except Exception as e:
-                logger.debug("[nyx-vision] booth stream dropped (%s) — retrying", e)
-                self._stop.wait(2.0)
+                self._cap = self._open_direct(self._w, self._h)
+                self._mode = "direct"
+                logger.info("[nyx-vision] booth lost — demoted to direct camera")
+            except Exception:
+                self._stop.wait(5.0)
 
     def _loop_direct(self):
         while not self._stop.is_set():
@@ -543,6 +609,17 @@ class VisionService:
                         self._store(b.tobytes())
             except Exception as e:
                 logger.debug("[nyx-vision] grab skipped: %s", e)
+            # [NYX-VISION r14] hop back onto the shared feed when the booth
+            # comes up, so we stop hogging the single-opener C615.
+            if time.time() - self._t > 5 and self._booth_alive():
+                logger.info("[nyx-vision] booth is back — switching to shared feed")
+                try:
+                    self._cap.release()
+                except Exception:
+                    pass
+                self._cap = None
+                self._mode = "booth"
+                return
             self._stop.wait(0.5)
 
     def jpeg_b64(self) -> Optional[str]:

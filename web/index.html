@@ -978,11 +978,13 @@ function setVision(on) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ sessionid: String(sessionid), on: !!on }),
     }).then(r => r.json()).then(d => {
-        if (d.code !== 0) { showToast('Vision failed: ' + (d.msg || 'error'), 'danger'); markVision(false); return; }
+        if (d.code !== 0) { showToast('Vision failed: ' + (d.msg || 'error'), 'danger'); markVision(false);
+            localStorage.setItem('nyx_vision', 'off'); return; }   // r14: don't retry a broken camera every reconnect
         localStorage.setItem('nyx_vision', on ? 'on' : 'off');
         markVision(d.data.vision === 'on');
         showToast(d.data.vision === 'on' ? 'Vision on — she can see the room now.' : 'Vision off.', 'success');
-    }).catch(() => { showToast('Vision request failed', 'danger'); markVision(false); });
+    }).catch(() => { showToast('Vision request failed', 'danger'); markVision(false);
+        localStorage.setItem('nyx_vision', 'off'); });
 }
 function markVision(on) {
     document.querySelectorAll('.vision-mode').forEach(b => {

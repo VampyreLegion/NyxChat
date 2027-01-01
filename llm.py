@@ -219,11 +219,15 @@ def llm_response(message, avatar_session: 'BaseAvatar', datainfo: dict = None):
                 messages=messages,
                 stream=True,
             )
-        except Exception:
-            if not img_b64:
+        except Exception as e:
+            # [NYX-VISION r14] Only 4xx "image not supported / bad request"
+            # justifies a text-only retry; timeouts, 5xx and auth errors must
+            # not double every failed request.
+            from openai import BadRequestError, UnprocessableEntityError
+            if not img_b64 or not isinstance(e, (BadRequestError, UnprocessableEntityError)):
                 raise
-            # Pinned Basalt pack may be text-only — degrade gracefully.
-            logger.warning("[nyx-vision] vision request failed — retrying text-only")
+            logger.warning("[nyx-vision] model rejected image (%s) — retrying text-only",
+                           type(e).__name__)
             messages[-1] = {'role': 'user', 'content': message}
             completion = client.chat.completions.create(
                 model=model,
