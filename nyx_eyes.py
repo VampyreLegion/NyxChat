@@ -293,8 +293,14 @@ class EyeBrain:
                 lm = res.face_landmarks[0]
                 ex = (lm[LE].x + lm[RE].x) / 2
                 ey = (lm[LE].y + lm[RE].y) / 2
-                yaw = (lm[NOSE].x - ex) * 4.0
-                pitch = (lm[NOSE].y - ey) * 5.0
+                # [NYX-EYES v1.8.8] r20: combine WHERE the viewer sits in front
+                # of the webcam (screen position) with head rotation — nose
+                # offset alone stayed ~0 when Legion leaned left/right facing
+                # the camera, so Follow Me never tracked.
+                pos_x = (ex - 0.5) * 2.8
+                pos_y = (ey - 0.45) * 2.2
+                yaw = pos_x + (lm[NOSE].x - ex) * 2.2
+                pitch = pos_y + (lm[NOSE].y - ey) * 2.5
                 with self.lock:
                     self._viewer = np.array(
                         [_clampf(yaw, -1, 1), _clampf(-pitch, -1, 1)], np.float32)
@@ -311,7 +317,14 @@ class EyeBrain:
                 # [NYX-VISION v1.8.0] Always prefer VisionService's shared frame
                 # cache when active so only one camera/MJPEG reader runs.
                 shared = self._frame_provider() if self._frame_provider is not None else None
-                if shared is not None:
+                # [NYX-EYES v1.8.8] r20: latest_jpeg() returns (None, 0.0)
+                # BEFORE its first frame — a truthy tuple that used to claim the
+                # camera and starve _cam_loop forever. Shared counts only when
+                # it carries a JPEG AND is <3 s fresh; else fall through and
+                # read our own source (reopen handled below).
+                shared_ok = (shared is not None and shared[0] is not None
+                             and (time.time() - float(shared[1])) < 3.0)
+                if shared_ok:
                     if self._camera is not None:
                         try:
                             self._camera.release()
@@ -336,7 +349,12 @@ class EyeBrain:
 
                 if self._cam_src == "booth":
                     for jpeg in _iter_mjpeg(VisionService.BOOTH_URL, self._cam_stop):
-                        if self._frame_provider is not None and self._frame_provider() is not None:
+                        _sh = self._frame_provider() if self._frame_provider is not None else None
+                        # [NYX-EYES v1.8.8] same (None, 0.0) trap as the outer
+                        # loop: only hand over when Vision truly carries a
+                        # FRESH JPEG, never the empty pre-first-frame tuple.
+                        if (_sh is not None and _sh[0] is not None
+                                and (time.time() - float(_sh[1])) < 3.0):
                             self._cam_src = "shared"
                             break
                         if jpeg is None:      # [NYX-VISION r15] drop notice, not a frame
@@ -390,8 +408,14 @@ class MuseEyeRenderer:
         """Extract eye landmark indices per frame ONCE via FaceLandmarker (IMAGE mode)."""
         from mediapipe.tasks import python as mtp
         from mediapipe.tasks.python import vision as mptv
-        UPPER_L, LOWER_L = (33, 160, 158, 133, 153, 144), (33, 153, 144, 145, 159, 160)
-        UPPER_R, LOWER_R = (362, 385, 387, 263, 373, 380), (362, 373, 380, 374, 386, 387)
+        # [NYX-EYES v1.8.8] r20: the old 6-pt tuples MIXED upper and lower lid
+        # points (153/144 are lower-lid indices that sat inside UPPER_L etc.),
+        # so vstack+reverse built a SELF-INTERSECTING polygon; even-odd
+        # fillPoly punched a hole straight through the middle of every eye
+        # aperture — the "white crack through the iris" in every build since
+        # v1.8.2. These are MediaPipe's true 9-pt upper/lower chains.
+        UPPER_L, LOWER_L = (33, 246, 161, 160, 159, 158, 157, 173, 133), (33, 7, 163, 144, 145, 153, 154, 155, 133)
+        UPPER_R, LOWER_R = (362, 398, 384, 385, 386, 387, 388, 466, 263), (362, 382, 381, 380, 374, 373, 390, 249, 263)
         IRIS_L, IRIS_R = (468, 469, 470, 471, 472), (473, 474, 475, 476, 477)
         EYE_L, EYE_R = (33, 133), (362, 263)
         groups = dict(ul=UPPER_L, ll=LOWER_L, ur=UPPER_R, lr=LOWER_R,
@@ -465,39 +489,56 @@ class MuseEyeRenderer:
         return a + (b - a) * s
 
     def _blink(self, img, lm, blink):
+        # [NYX-EYES v1.8.8] r20: CONTOUR-MASKED lid drop replaces the old
+        # flat-coloured RECTANGLE across the whole bbox (which painted a brown
+        # bar over corners, lashes and tear duct — Legion's screenshots).
+        # Now: the real upper-lid skin is remapped column-by-column down to
+        # the interpolated lid margin, masked to the almond with feathered
+        # edges, and a curved tapered lash arc follows the closed margin.
+        h, w = img.shape[:2]
+        s = min(1.0, blink)
+        a = min(1.0, blink + 0.15)
         for up, low in (("ul", "ll"), ("ur", "lr")):
-            upper, lower = lm[up], lm[low]
-            fiss_l, fiss_r = upper[:, 1].min(), upper[:, 1].max()
-            y0 = int(max(0, fiss_l - 2))
-            y1 = int(min(img.shape[0], lower[:, 1].max() + 2))
-            x0 = int(max(0, min(upper[:, 0].min(), lower[:, 0].min())))
-            x1 = int(min(img.shape[1], max(upper[:, 0].max(), lower[:, 0].max())))
-            if y1 - y0 < 3 or x1 - x0 < 4:
+            upper, lower = lm[up].astype(np.float32), lm[low].astype(np.float32)
+            cur = self._shifted(upper, lower, s)          # live lash margin
+            poly = np.vstack([upper, cur[-2:0:-1]]).astype(np.int32)
+            x0 = int(max(0, poly[:, 0].min() - 1)); x1 = int(min(w, poly[:, 0].max() + 2))
+            y0 = int(max(0, poly[:, 1].min() - 10)); y1 = int(min(h, poly[:, 1].max() + 2))
+            if x1 - x0 < 4 or y1 - y0 < 3:
                 continue
-            # Lid colour: sample a thin strip of REAL eyelid skin sitting just
-            # above the upper lash line (below the brow), taking the per-channel
-            # MEDIAN of the lightest pixels so lashes/hair never contaminate it.
-            strip_h = max(2, int(0.18 * (fiss_r - fiss_l)))
-            s_top = max(0, int(fiss_l) - strip_h - 1)
-            s_bot = max(s_top + 1, int(fiss_l) - 1)
-            strip = img[s_top:s_bot, x0:x1].reshape(-1, 3)
-            if strip.size == 0:
+            W_, H_ = x1 - x0, y1 - y0
+            mask = np.zeros((H_, W_), np.float32)
+            cv2.fillPoly(mask, [poly - np.int32([x0, y0])], 1.0)
+            mask = cv2.GaussianBlur(mask, (0, 0), 0.8)
+            xs_ = np.arange(x0, x1, dtype=np.float32)
+            o_u = np.argsort(upper[:, 0]); o_c = np.argsort(cur[:, 0])
+            marg_y = np.interp(xs_, upper[o_u, 0], upper[o_u, 1])
+            cur_y = np.interp(xs_, cur[o_c, 0], cur[o_c, 1])
+            drop = np.maximum(cur_y - marg_y, 0.0)
+            if float(drop.max()) < 1.0:
                 continue
-            lum = strip.sum(1)
-            light = strip[lum >= np.percentile(lum, 55)]          # drop dark lash/hair px
-            skin = np.median(light, axis=0) if light.size else np.median(strip, axis=0)
-            # Paint every row from the lash line down to the shifted lid edge:
-            # a real closed eye is bare lid skin all the way to the lash line.
-            lid_edge_y = int(self._shifted(upper, lower, min(1.0, blink * 1.15))[:, 1].mean())
-            lid_edge_y = max(int(fiss_l) + 2, min(lid_edge_y, y1))
-            band = img[y0:lid_edge_y, x0:x1].astype(np.float32)
-            a = min(1.0, blink + 0.25)
-            img[y0:lid_edge_y, x0:x1] = np.clip(band * (1 - a) + skin * a, 0, 255).astype(np.uint8)
-            # subtle lid crease where the lid margin meets the lower lashes
-            crease_y = min(img.shape[0] - 1, lid_edge_y)
-            cv2.line(img, (x0 + 2, crease_y), (x1 - 2, crease_y),
-                     (int(skin[0] * 0.72), int(skin[1] * 0.72), int(skin[2] * 0.72)),
-                     1, cv2.LINE_AA)
+            # darkest px just above the resting margin = lash colour for the arc
+            sy0 = max(0, int(marg_y.min()) - 4)
+            dark = img[sy0:int(marg_y.max()) + 1, x0:x1].reshape(-1, 3)
+            lums = dark.sum(1)
+            lash_col = (np.median(dark[lums <= np.percentile(lums, 18)], axis=0)
+                        if lums.size else np.array([60., 50., 55.]))
+            layer = img[y0:y1, x0:x1].copy()
+            for i in np.where(drop >= 1.0)[0]:
+                uy = int(round(marg_y[i] - y0)); cy = int(round(cur_y[i] - y0))
+                uy = max(1, min(uy, H_ - 1)); cy = max(uy + 1, min(cy, H_ - 1))
+                kh = max(2, int(round(0.55 * (cy - uy))))
+                dst = np.arange(uy, cy + 1)
+                frac = (dst - uy) / max(cy - uy, 1)
+                src = np.clip((uy - kh) + frac * kh, max(0, uy - kh - 8), uy).astype(int)
+                layer[dst, i] = img[y0 + src, x0 + i]
+            m = mask[..., None] * a
+            img[y0:y1, x0:x1] = np.clip(
+                img[y0:y1, x0:x1] * (1 - m) + layer * m, 0, 255).astype(np.uint8)
+            if blink > 0.25:
+                arc = np.stack([xs_, np.minimum(cur_y, h - 1)], 1).astype(np.int32)
+                lcol = tuple(int(c) for c in (lash_col * 0.85).tolist())
+                cv2.polylines(img, [arc], False, lcol, 1, cv2.LINE_AA)
         return img
 
     def _gaze(self, img, lm, gaze, mag, frame_idx=-1):
@@ -516,8 +557,11 @@ class MuseEyeRenderer:
         #  - Tight erase disc filled with SHADED per-row sclera (median, not
         #    70th pct; samples strictly inside the opening, outside the rim).
         amp = min(mag / 0.5, 1.0) * 0.08 * lm["span"]
+        amp_v = min(mag / 0.5, 1.0) * 0.05 * lm["span"]   # [v1.8.8] modest vertical
         ux = float(gaze[0]) / max(mag, 1e-6)
+        uy = float(gaze[1]) / max(mag, 1e-6)
         raw_dx = ux * amp
+        raw_dy = uy * amp_v
         for grp, ic_key, ec_key in (("il", "il_c", "el_c"), ("ir", "ir_c", "er_c")):
             pts = lm[grp]
             if grp == "il":
@@ -527,8 +571,10 @@ class MuseEyeRenderer:
             pts_all = np.vstack([up_pts, low_pts])
             fiss_w = float(pts_all[:, 0].max() - pts_all[:, 0].min())
             lim = max(1.5, min(0.14 * lm["span"], 0.22 * fiss_w))
+            lim_y = 0.06 * lm["span"]                     # [v1.8.8] tighter vertical
             dx = _clampf(raw_dx, -lim, lim)
-            if abs(dx) < 0.25:
+            dy = _clampf(raw_dy, -lim_y, lim_y)
+            if abs(dx) < 0.25 and abs(dy) < 0.25:
                 continue
             pad = int(lim) + 6
             x0 = max(0, int(pts_all[:, 0].min()) - pad); y0 = max(0, int(pts_all[:, 1].min()) - pad)
@@ -541,15 +587,17 @@ class MuseEyeRenderer:
             rk = ("geo7", grp, frame_idx)
             got = self._mask_cache.get(rk)
             if got is None:
-                poly = np.vstack([up_pts, low_pts[::-1]]).astype(np.int32) - np.int32([x0, y0])
+                poly = np.vstack([up_pts, low_pts[-2:0:-1]]).astype(np.int32) - np.int32([x0, y0])
                 ap_raw = np.zeros((H, W), np.float32)
                 cv2.fillPoly(ap_raw, [poly], 1.0)
                 # Composite mask stays cleanly inside lids (lashes untouched).
                 ap_in = cv2.erode(ap_raw, np.ones((2, 2), np.uint8))
                 ap = cv2.GaussianBlur(ap_in, (0, 0), 0.8)[..., None]
-                # Source iris clip eroded VERTICALLY so upper/lower lash pixels
-                # can NEVER be copied into the shifted eyeball layer.
-                ap_src = cv2.erode(ap_in, np.ones((3, 1), np.uint8), iterations=1)
+                # [v1.8.8] r20 rim-halo fix: the moving disc used an extra
+                # VERTICALLY eroded mask while the erase used ap_in, so at the
+                # top/bottom rim the old iris got erased but the new one was
+                # masked out — pale halo. With the CORRECT almond contour both
+                # masks share ap_in; lashes are outside the lid margin anyway.
 
                 ox, oy = float(pts[0][0]) - x0, float(pts[0][1]) - y0
                 if len(pts) >= 5:
@@ -563,7 +611,7 @@ class MuseEyeRenderer:
 
                 # Moving iris disc (soft ~1.4px edge, clipped away from lashes).
                 move_r = iris_r + 0.4
-                iris_m = np.clip((move_r + 0.7 - rr) / 1.4, 0.0, 1.0) * ap_src
+                iris_m = np.clip((move_r + 0.7 - rr) / 1.4, 0.0, 1.0) * ap_in
 
                 # Tight erase disc covering the real iris + limbal ring only.
                 erase_r = iris_r + 1.4
@@ -617,7 +665,7 @@ class MuseEyeRenderer:
                 self._mask_cache[rk] = got
 
             ap, iris_m, bg = got
-            M = np.float32([[1, 0, dx], [0, 1, 0]])
+            M = np.float32([[1, 0, dx], [0, 1, dy]])
             warped = cv2.warpAffine(seg, M, (W, H), borderMode=cv2.BORDER_REFLECT_101)
             mn = cv2.warpAffine(iris_m, M, (W, H))[..., None]
             eye_layer = warped.astype(np.float32) * mn + bg * (1.0 - mn)

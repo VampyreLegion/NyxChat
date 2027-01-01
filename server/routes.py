@@ -216,7 +216,16 @@ async def set_eyes(request):
         # [NYX-EYES r15] EyeBrain init probes the booth (2 s), may open/read the
         # camera and loads the MediaPipe model — keep the event loop free.
         current = await asyncio.to_thread(avatar_session.set_eye_mode, mode)
-        return json_ok(data={"mode": current})
+        # [NYX-EYES v1.8.8] r20: return the brain's REAL status so the UI can
+        # stop claiming "she is watching" when no camera feed actually exists.
+        data = {"mode": current}
+        brain = getattr(avatar_session, "eye_brain", None)
+        if brain is not None:
+            try:
+                data.update(brain.status())
+            except Exception:
+                pass
+        return json_ok(data=data)
     except ValueError as e:
         return json_error(str(e))
     except Exception as e:
