@@ -119,6 +119,7 @@ def _run_inference(audio_float32: np.ndarray, sample_rate: int, use_itn: bool):
 # ─── WebSocket Handler ─────────────────────────────────────────────────────
 
 SAMPLE_RATE = 16000  # The browser client records at 16 kHz mono PCM16
+MAX_AUDIO_BYTES = 10 * 1024 * 1024   # [NYX-SEC r2] cap ungulated mic uploads (~10 min)
 
 
 async def asr_websocket_handler(request):
@@ -237,10 +238,14 @@ async def asr_websocket_handler(request):
                         "mode": response_mode,
                         "is_final": True,
                         "timestamp": None,
-                    }))
+                    })) if not ws.closed else None
                     logger.info(f"[ASR] 📤 Result sent to client (mode={response_mode})")
 
             elif msg.type == web.WSMsgType.BINARY:
+                if len(audio_buffer) + len(msg.data) > MAX_AUDIO_BYTES:
+                    logger.warning("[ASR] Audio buffer exceeded %d bytes — closing", MAX_AUDIO_BYTES)
+                    await ws.close(code=1009, message=b"audio too large")
+                    break
                 audio_buffer.extend(msg.data)
                 chunks_received += 1
 

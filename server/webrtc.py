@@ -110,6 +110,8 @@ class PlayerStreamTrack(MediaStreamTrack):
 
     async def recv(self) -> Union[Frame, Packet]:
         # frame = self.frames[self.counter % 30]            
+        if self._player is None or self._player.readyState != "live":
+            raise Exception("Track stopped")   # [NYX-HARD r2] no recv after stop
         self._player._start(self)
         # if self.kind == 'video':
         #     frame = await self._queue.get()
@@ -127,20 +129,23 @@ class PlayerStreamTrack(MediaStreamTrack):
         #             frame = await self._queue.get()
         #     else:
         while True:
+            if self.readyState != "live":
+                raise Exception("Track stopped")   # [NYX-HARD r2] exit wait-loop on stop
             try:
                 frame, eventpoint = self._queue.get_nowait()
                 break
             except queue.Empty:
                 await asyncio.sleep(0.005)
-                
+
+        if frame is None:          # [NYX-HARD r2] sentinel before timestamps advance
+            self.stop()
+            raise Exception
+
         pts, time_base = await self.next_timestamp()
         frame.pts = pts
         frame.time_base = time_base
         if eventpoint and self._player is not None:
             self._player.notify(eventpoint)
-        if frame is None:
-            self.stop()
-            raise Exception
         if self.kind == 'video':
             self.totaltime += (time.perf_counter() - self.lasttime)
             self.framecount += 1
@@ -241,8 +246,14 @@ class HumanPlayer:
         if not self.__started and self.__thread is not None:
             self.__log_debug("Stopping worker thread")
             self.__thread_quit.set()
-            self.__thread.join()
+            thread = self.__thread
             self.__thread = None
+            # [NYX-HARD r2] never block the event loop on a join — reap in helper thread
+            threading.Thread(
+                target=lambda: thread.join(timeout=30),
+                name="media-player-join",
+                daemon=True,
+            ).start()
 
         if not self.__started and self.__container is not None:
             #self.__container.close()

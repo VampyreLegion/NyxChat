@@ -84,7 +84,7 @@ class RTMPOutput(BaseOutput):
             rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             self._streamer.stream_frame(rgb_frame)
 
-            delay = self._starttime+self._totalframe*0.04-time.perf_counter() #40ms
+            delay = self._starttime + self._totalframe * (1.0 / max(self.fps, 1)) - time.perf_counter()
             if delay > 0:
                 time.sleep(delay)
             self._totalframe += 1

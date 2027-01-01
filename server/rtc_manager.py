@@ -67,8 +67,9 @@ class RTCManager:
         preferences = list(filter(lambda x: x.name == "H264", capabilities.codecs))
         preferences += list(filter(lambda x: x.name == "VP8", capabilities.codecs))
         preferences += list(filter(lambda x: x.name == "rtx", capabilities.codecs))
-        transceiver = pc.getTransceivers()[1]
-        transceiver.setCodecPreferences(preferences)
+        transceiver = next((t for t in pc.getTransceivers() if t.kind == "video"), None)   # [NYX-HARD r2] by kind, not index
+        if transceiver is not None:
+            transceiver.setCodecPreferences(preferences)
 
         # DataChannel（推送字幕等消息）
         self._setup_datachannel(pc, avatar_session)
@@ -92,11 +93,22 @@ class RTCManager:
                 content_type="application/json",
                 text=json.dumps({"code": -1, "msg": str(e)}),
             )
+        except ValueError as e:   # [NYX-SEC r2] invalid avatar/session params → 400, not 500
+            logger.warning("Rejecting offer: invalid params: %s", e)
+            return web.Response(
+                status=400,
+                content_type="application/json",
+                text=json.dumps({"code": -1, "msg": str(e)}),
+            )
         logger.info('offer sessionid=%s', sessionid)
 
-        pc = await self._create_pc_and_answer(
-            session_manager.get_session(sessionid), sessionid, offer
-        )
+        try:
+            pc = await self._create_pc_and_answer(
+                session_manager.get_session(sessionid), sessionid, offer
+            )
+        except Exception:   # [NYX-HARD r2] no zombie session when the answer fails
+            session_manager.remove_session(sessionid)
+            raise
 
         return web.Response(
             content_type="application/json",
@@ -119,8 +131,11 @@ class RTCManager:
                         await asyncio.sleep(0.01)
             except asyncio.CancelledError:
                 logger.info('send_msg was cancelled')
+            except Exception as e:   # [NYX-HARD r2] closed channel mid-send ends the loop
+                logger.info('send_msg stopped: %s', e)
             finally:
                 logger.info('datachannel close')
+                avatar_session.remove_msgqueue(msgqueue)
 
         @pc.on("datachannel")
         async def on_datachannel(channel):
@@ -132,8 +147,7 @@ class RTCManager:
             @channel.on("close")
             async def on_close():
                 task.cancel()
-                if msgqueue in avatar_session.msgqueues:
-                    avatar_session.msgqueues.remove(msgqueue)
+                avatar_session.remove_msgqueue(msgqueue)   # [NYX-HARD r2] locked removal
 
             @channel.on("message")
             async def on_message(message):
@@ -165,11 +179,18 @@ class RTCManager:
                 content_type="text/plain",
                 text=str(e),
             )
+        except ValueError as e:   # [NYX-SEC r2] invalid params → 400
+            logger.warning("Rejecting whep: invalid params: %s", e)
+            return web.Response(status=400, content_type="text/plain", text=str(e))
         logger.info("whep sessionid=%s", sessionid)
 
-        pc = await self._create_pc_and_answer(
-            session_manager.get_session(sessionid), sessionid, offer
-        )
+        try:
+            pc = await self._create_pc_and_answer(
+                session_manager.get_session(sessionid), sessionid, offer
+            )
+        except Exception:   # [NYX-HARD r2] no zombie session when the answer fails
+            session_manager.remove_session(sessionid)
+            raise
 
         return web.Response(
             status=201,
@@ -193,6 +214,7 @@ class RTCManager:
             if pc.connectionState == "failed":
                 await pc.close()
                 self.pcs.discard(pc)
+                session_manager.remove_session(sessionid)   # [NYX-HARD r2] free the rtcpush session
 
         from server.webrtc import HumanPlayer
         player = HumanPlayer(avatar_session)

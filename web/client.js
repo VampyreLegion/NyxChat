@@ -76,17 +76,18 @@ function stop() {
     }, 500);
 }
 
-window.onunload = function(event) {
-    // 在这里执行你想要的操作
-    setTimeout(() => {
+window.onunload = function() {
+    if (pc) {
         pc.close();
-    }, 500);
+        pc = null;
+    }
 };
 
 window.onbeforeunload = function (e) {
-        setTimeout(() => {
-                pc.close();
-            }, 500);
+        if (pc) {
+            pc.close();
+            pc = null;
+        }
         e = e || window.event
         // 兼容IE8和Firefox 4之前的版本
         if (e) {

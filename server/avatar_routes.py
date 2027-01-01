@@ -16,6 +16,7 @@ from aiohttp import web
 from server import admin_db
 from server.task_manager import task_manager
 from utils.logger import logger
+from utils.safety import validate_safe_id, resolve_child_path
 
 
 # ─── 通用工具 ──────────────────────────────────────────────────────────────
@@ -104,15 +105,21 @@ def build_task_spec(request, params):
 
     if not model_type or not avatar_id:
         raise ValueError("model and avatar_id are required")
+    avatar_id = validate_safe_id(avatar_id, "avatar_id")
 
     if not params.get('video_path'):
         raise ValueError("video_file or video_path is required")
 
     data_path = _data_path(request)
-
+    data_real = os.path.realpath(data_path)
     video_path = params['video_path']
-    if not os.path.isabs(video_path):
-        video_path = os.path.join(data_path, video_path)
+    if os.path.isabs(video_path):   # [NYX-SEC r2] absolute paths must still live inside data/
+        video_real = os.path.realpath(video_path)
+        if not video_real.startswith(data_real + os.sep):
+            raise ValueError("video_path must be inside data directory")
+        video_path = video_real
+    else:
+        video_path = resolve_child_path(data_real, video_path)
 
     task_params = {
         "video_path": video_path,

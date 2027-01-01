@@ -56,7 +56,7 @@ async function poll(){ try{
   document.getElementById('start').disabled = s.running;
   document.getElementById('stop').disabled = !s.running;
 }catch(e){ document.getElementById('state').textContent='ctl unreachable'; }}
-document.getElementById('open').href = 'http://' + location.hostname + ':8011/index.html';
+document.getElementById('open').href = location.protocol + '//' + location.hostname + ':8011/index.html';
 poll(); setInterval(poll, 5000);
 </script></body></html>"""
 
@@ -102,7 +102,8 @@ class H(BaseHTTPRequestHandler):
         try:
             from urllib.parse import urlparse
             host = urlparse(origin).netloc
-            return bool(host) and host == (self.headers.get("Host") or host)
+            req_host = self.headers.get("Host")
+            return bool(host) and bool(req_host) and host == req_host
         except Exception:
             return False
 

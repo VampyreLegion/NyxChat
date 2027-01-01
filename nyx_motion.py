@@ -23,8 +23,6 @@ def frame_at(t):
     dx = w * (0.008 * math.sin(p + 0.7) + 0.0025 * math.sin(2 * p + 1.9))
     dy = h * (0.003 * math.sin(p + 2.2) + 0.0035 * math.sin(3 * p))
     rot = 1.15 * math.sin(p + 0.4) + 0.35 * math.sin(2 * p + 2.8)   # degrees
-    a = math.radians(rot)
-    ca, sa = math.cos(a), math.sin(a)
     M = cv2.getRotationMatrix2D((cx, cy), rot, zoom)   # already centres rot+zoom on (cx,cy)
     M[0, 2] += dx                                      # pan only — review r1: extra terms undid centring
     M[1, 2] += dy

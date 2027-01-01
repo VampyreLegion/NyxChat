@@ -1,0 +1,10 @@
+# NyxChat log rotation — install: sudo cp ops/logrotate/nyxchat /etc/logrotate.d/nyxchat
+/home/legion/legionprojects/NyxChat/logs/*.log {
+    weekly
+    rotate 8
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+}

@@ -6,6 +6,7 @@ import asyncio
 import uuid
 from typing import Dict, Optional
 from utils.logger import logger
+from utils.safety import validate_safe_id
 from avatars.base_avatar import BaseAvatar
 
 
@@ -63,22 +64,30 @@ class SessionManager:
             
         if sessionid is None:
             sessionid = _rand_session_id()
-            
-        # 检查是否达到最大会话数
-        active_count = sum(1 for s in self.sessions.values() if s is not None)
+        else:
+            validate_safe_id(sessionid, "sessionid")
+
+        if sessionid in self.sessions:
+            raise ValueError(f"sessionid already exists: {sessionid}")
+
+        # Count in-flight reservations (None) as well — prevents concurrent overbooking.
+        active_count = len(self.sessions)
         if active_count >= self.max_session:
             raise MaxSessionError(
                 f"Maximum session limit reached ({active_count}/{self.max_session})"
             )
 
         logger.info('Creating sessionid=%s, current session num=%d', sessionid, active_count)
-        # 预先占位防止重复
+        # Reserve slot before awaiting executor build.
         self.sessions[sessionid] = None
 
-        # 在线程池中构建 session（加载模型非常耗时）
-        avatar_session = await asyncio.get_event_loop().run_in_executor(
-            None, self.build_session_fn, sessionid, params
-        )
+        try:  # build in executor (model loads are slow); release reservation on failure
+            avatar_session = await asyncio.get_event_loop().run_in_executor(
+                None, self.build_session_fn, sessionid, params
+            )
+        except Exception:
+            self.sessions.pop(sessionid, None)
+            raise
         self.sessions[sessionid] = avatar_session
         return sessionid
         

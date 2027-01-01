@@ -9,8 +9,8 @@ m: 8
 r: 10
 
 # -------- Avatar Model ----------------------------------------------------------
-model: wav2lip                 # musetalk / wav2lip / ultralight
-avatar_id: nyx
+model: musetalk               # musetalk / wav2lip / ultralight / ditto   (r2: aligned with ops/systemd/nyxchat.service — manual runs now match the unit)
+avatar_id: nyx_mt
 batch_size: 16
 modelres: 256                  # wav2lip256 checkpoint requires exactly 256
 

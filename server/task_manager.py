@@ -10,6 +10,7 @@ import cv2
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlparse
 from utils.logger import logger
+from utils.safety import validate_safe_id, resolve_child_path
 
 
 def _notify_url_allowed(url: str) -> bool:
@@ -23,7 +24,7 @@ def _notify_url_allowed(url: str) -> bool:
         for info in socket.getaddrinfo(u.hostname, None):
             ip = ipaddress.ip_address(info[4][0])
             if (ip.is_private or ip.is_loopback or ip.is_link_local
-                    or ip.is_reserved or ip.is_multicast):
+                    or ip.is_reserved or ip.is_multicast or ip.is_unspecified):
                 return False
         return True
     except Exception:
@@ -69,8 +70,14 @@ class TaskManager:
         task = AvatarTask(task_id, model_type, avatar_id, params, notify_url)
         with self.lock:
             self.tasks[task_id] = task
+            # [NYX-HARD r2] prune finished tasks so the registry can't grow forever
+            finished = [t for t in self.tasks.values()
+                        if t.status in ("completed", "failed") and t.task_id != task_id]
+            if len(finished) > 180:
+                for old in sorted(finished, key=lambda t: t.end_time or 0)[:len(finished) - 180]:
+                    self.tasks.pop(old.task_id, None)
 
-        self._notify(task)
+        threading.Thread(target=self._notify, args=(task,), daemon=True).start()
         self.executor.submit(self._run_task, task_id)
         return task_id
 
@@ -104,7 +111,8 @@ class TaskManager:
 
     def _create_thumbnail(self, avatar_id, save_path):
         """从生成结果的首帧生成 thumbnail.jpg，供形象管理页展示。"""
-        avatar_path = os.path.join(save_path, avatar_id)
+        avatar_id = validate_safe_id(avatar_id, "avatar_id")
+        avatar_path = resolve_child_path(save_path, avatar_id)
         thumbnail_path = os.path.join(avatar_path, "thumbnail.jpg")
         source_candidates = [
             os.path.join(avatar_path, "full_imgs", "00000000.png"),
@@ -134,11 +142,11 @@ class TaskManager:
             raise ValueError(f"Failed to write thumbnail image: {thumbnail_path}")
 
     def _run_task(self, task_id):
-        task = self.get_task(task_id)
-        if not task:
-            return
-
-        task.status = "running"
+        with self.lock:
+            task = self.tasks.get(task_id)
+            if not task or task.status != "pending":
+                return
+            task.status = "running"
         self._notify(task)
         self._sync_avatar_status(task.avatar_id, "running")
         logger.info(f"Starting task {task_id} for model {task.model_type}, avatar {task.avatar_id}")
@@ -203,7 +211,7 @@ class TaskManager:
         try:
             payload = task.to_dict()
             logger.info(f"Sending notification for task {task.task_id} to {task.notify_url}")
-            requests.post(task.notify_url, json=payload, timeout=5)
+            requests.post(task.notify_url, json=payload, timeout=5, allow_redirects=False)
         except Exception as e:
             logger.error(f"Failed to send notification for task {task.task_id}: {e}")
 

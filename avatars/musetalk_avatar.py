@@ -47,6 +47,7 @@ from avatars.base_avatar import BaseAvatar
 
 from tqdm import tqdm
 from utils.logger import logger
+from utils.safety import validate_safe_id, resolve_child_path
 from utils.image import read_imgs, mirror_index
 from utils.device import initialize_device
 from registry import register
@@ -67,7 +68,8 @@ def load_model():
     return vae, unet, pe, timesteps, audio_processor
 
 def load_avatar(avatar_id):
-    avatar_path = f"./data/avatars/{avatar_id}"
+    avatar_id = validate_safe_id(avatar_id, "avatar_id")
+    avatar_path = resolve_child_path("./data/avatars", avatar_id)
     full_imgs_path = f"{avatar_path}/full_imgs" 
     coords_path = f"{avatar_path}/coords.pkl"
     latents_out_path= f"{avatar_path}/latents.pt"
@@ -76,7 +78,7 @@ def load_avatar(avatar_id):
     mask_coords_path =f"{avatar_path}/mask_coords.pkl"
     avatar_info_path = f"{avatar_path}/avator_info.json"
 
-    input_latent_list_cycle = torch.load(latents_out_path)
+    input_latent_list_cycle = torch.load(latents_out_path, weights_only=True)
     with open(coords_path, 'rb') as f:
         coord_list_cycle = pickle.load(f)
     frame_list_cycle = None

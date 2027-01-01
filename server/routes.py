@@ -189,7 +189,6 @@ async def sse_handler(request):
             'Content-Type': 'text/event-stream',
             'Cache-Control': 'no-cache',
             'Connection': 'keep-alive',
-            'Access-Control-Allow-Origin': '*',
         }
     )
     await response.prepare(request)
@@ -208,8 +207,7 @@ async def sse_handler(request):
     except (asyncio.CancelledError, ConnectionResetError):
         logger.info('SSE connection closed for session: %s', sessionid)
     finally:
-        if msgqueue in avatar_session.msgqueues:
-            avatar_session.msgqueues.remove(msgqueue)
+        avatar_session.remove_msgqueue(msgqueue)
 
     return response
 

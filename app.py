@@ -35,6 +35,7 @@ from aiortc import RTCPeerConnection, RTCSessionDescription,RTCIceServer,RTCConf
 from aiortc.rtcrtpsender import RTCRtpSender
 from server.webrtc import HumanPlayer
 from avatars.base_avatar import BaseAvatar
+from utils.safety import validate_safe_id, resolve_child_path
 from llm import llm_response
 import registry
 from server.routes import setup_routes
@@ -74,6 +75,8 @@ def build_avatar_session(sessionid:str, params:dict)->BaseAvatar:
     opt_this.sessionid = sessionid
 
     avatar_id = params.get('avatar',opt.avatar_id) 
+    if avatar_id:
+        avatar_id = validate_safe_id(avatar_id, "avatar_id")   # [NYX-SEC r2] offer param → filesystem
     opt_this.avatar_id = avatar_id
     ref_audio = params.get('refaudio','') #音色
     ref_text = params.get('reftext','')
@@ -91,8 +94,20 @@ def build_avatar_session(sessionid:str, params:dict)->BaseAvatar:
     custom_config=params.get('custom_config','') #动作编排配置
     if custom_config:
         try:
-            opt_this.customopt = json.loads(custom_config)
-        except (ValueError, TypeError) as e:   # [NYX-SEC] bad JSON must not 500 the offer
+            parsed = json.loads(custom_config)
+            data_root = os.path.realpath(getattr(opt, 'data_path', './data'))
+            sanitized = []
+            if isinstance(parsed, list):
+                for item in parsed:
+                    if not isinstance(item, dict) or not item.get('imgpath'):
+                        continue
+                    item_copy = dict(item)
+                    item_copy['imgpath'] = resolve_child_path(data_root, str(item['imgpath']))
+                    if item.get('audiopath'):
+                        item_copy['audiopath'] = resolve_child_path(data_root, str(item['audiopath']))
+                    sanitized.append(item_copy)
+            opt_this.customopt = sanitized
+        except (ValueError, TypeError) as e:   # [NYX-SEC r2] bad JSON / path escape ignored
             logger.warning(f"invalid custom_config ignored: {e}")
 
     avatar_session = registry.create("avatar", opt.model, opt=opt_this, model=model, avatar=avatar_this)

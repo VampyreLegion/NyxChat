@@ -32,6 +32,7 @@ import torch
 
 from avatars.base_avatar import BaseAvatar, AudioFrameData
 from utils.logger import logger
+from utils.safety import validate_safe_id, resolve_child_path
 from registry import register
 
 DITTO_HOME = os.environ.get("DITTO_HOME", os.path.expanduser("~/legionprojects/ditto-talkinghead"))
@@ -146,7 +147,8 @@ def load_model(opt=None):
 
 def load_avatar(avatar_id):
     """Ditto needs only a single source portrait."""
-    base = os.path.join("./data/avatars", avatar_id)
+    avatar_id = validate_safe_id(avatar_id, "avatar_id")
+    base = resolve_child_path("./data/avatars", avatar_id)
     for name in ("source.png", "source.jpg", "source.jpeg", "source.webp"):
         p = os.path.join(base, name)
         if os.path.exists(p):
@@ -203,7 +205,7 @@ class DittoReal(BaseAvatar):
         self.custom_audiotype = 0
 
     # ---- feed-timeline helpers (driver thread only; lock guards writers/readers)
-    def _ensure_stepped(self, upto):
+    def _ensure_stepped(self, upto, keep_from=None):
         """Extend feed timeline to absolute `upto`, pulling real audio from
         audio_q in arrival order (a partial chunk is CARRIED to the next step,
         never re-queued — review r1: re-queue reordered audio). Starved
@@ -243,10 +245,12 @@ class DittoReal(BaseAvatar):
                                                   np.zeros(upto - self._stepped - got, np.int8)])
             self._stepped = max(self._stepped, upto)
             self._pending_eps.extend(eps)
-            # trim head behind the writer's reach
+            # trim head behind both the writer's reach and the caller's pending window
             fk = getattr(self, "_frame_k", 0)
-            new_base = max(0, min(fk * SAMPLES_PER_FRAME + self.align_offset - self._trim_margin,
-                                  self._stepped - 2 * SAMPLES_PER_FRAME))
+            cap = self._stepped - 2 * SAMPLES_PER_FRAME
+            if keep_from is not None:
+                cap = min(cap, keep_from)
+            new_base = max(0, min(fk * SAMPLES_PER_FRAME + self.align_offset - self._trim_margin, cap))
             drop = new_base - self._feed_base
             if drop > 0:
                 self._feed = self._feed[drop:]
@@ -267,7 +271,7 @@ class DittoReal(BaseAvatar):
         k = 0
         next_step = PREPEND_SILENCE   # same window schedule as r1 (align_offset calibrated on it)
         while not quit_event.is_set():
-            self._ensure_stepped(next_step + STEP_SAMPLES)
+            self._ensure_stepped(next_step + STEP_SAMPLES, keep_from=next_step)
             window = self._window_for_step(next_step)
             next_step += STEP_SAMPLES
             t0 = time.perf_counter()
@@ -296,6 +300,7 @@ class DittoReal(BaseAvatar):
         a = np.zeros(SAMPLES_PER_FRAME, np.float32)
         sp = np.zeros(SAMPLES_PER_FRAME, np.int8)
         userdata = {}
+        fired_eps = []
         with self._lock:
             base = self._feed_base
             hi = min(end, self._stepped, base + len(self._feed))
@@ -305,10 +310,12 @@ class DittoReal(BaseAvatar):
                 sp[s0 - start:s1 - start] = self._feed_speaking[s0 - base:s1 - base]
             fired = [i for i, (pos, ep) in enumerate(self._pending_eps) if pos < end]
             for i in fired:
-                userdata.update(self._pending_eps[i][1])
+                ep = self._pending_eps[i][1]
+                fired_eps.append(ep)
+                userdata.update(ep)
             for i in reversed(fired):
                 self._pending_eps.pop(i)
-        for ep in (userdata,) if userdata else ():
+        for ep in fired_eps:
             self.notify(ep)
 
         t0 = 0 if sp[:SAMPLES_PER_FRAME // 2].any() else 1

@@ -30,7 +30,7 @@ import glob
 import resampy
 import queue
 from queue import Queue
-from threading import Thread, Event
+from threading import Thread, Event, Lock
 from io import BytesIO
 import soundfile as sf
 import asyncio
@@ -79,6 +79,7 @@ class BaseAvatar:
         self.custom_audio_index = {}
         self.custom_index = {}
         self.msgqueues = []
+        self._msgqueues_lock = Lock()
         # self.custom_opt = {}
         self.__loadcustom()
 
@@ -218,10 +219,20 @@ class BaseAvatar:
             self.custom_index[key] = 0
 
     def add_msgqueue(self, msgqueue):
-        self.msgqueues.append(msgqueue)
+        with self._msgqueues_lock:
+            self.msgqueues.append(msgqueue)
+
+    def remove_msgqueue(self, msgqueue):
+        with self._msgqueues_lock:
+            try:
+                self.msgqueues.remove(msgqueue)
+            except ValueError:
+                pass
 
     def send_msg(self, msg):
-        for q in self.msgqueues:
+        with self._msgqueues_lock:
+            queues = list(self.msgqueues)
+        for q in queues:
             q.put(msg)
 
     def notify(self, eventpoint:dict):
@@ -283,8 +294,11 @@ class BaseAvatar:
         temp_aac = f"temp{self.opt.sessionid}.aac"
         temp_mp4 = f"temp{self.opt.sessionid}.mp4"
         
-        cmd_combine_audio = f"ffmpeg -y -i {temp_aac} -i {temp_mp4} -c:v copy -c:a copy {output_file}"
-        os.system(cmd_combine_audio)
+        subprocess.run(   # [NYX-HARD r2] argv exec — sessionid must never reach a shell
+            ["ffmpeg", "-y", "-i", temp_aac, "-i", temp_mp4,
+             "-c:v", "copy", "-c:a", "copy", output_file],
+            check=False,
+        )
         
         # 删除临时文件
         try:
@@ -345,11 +359,20 @@ class BaseAvatar:
                 
             is_all_silence = True
             audio_frames: list[AudioFrameData] = []
-            for _ in range(self.batch_size * 2):
-                audioframe:AudioFrameData = self.asr.output_queue.get()
+            aborted = False
+            while len(audio_frames) < self.batch_size * 2:   # [NYX-HARD r2] quit-aware, no deadlock on shutdown
+                if quit_event.is_set():
+                    aborted = True
+                    break
+                try:
+                    audioframe: AudioFrameData = self.asr.output_queue.get(timeout=0.5)
+                except queue.Empty:
+                    continue
                 if audioframe.type == 0:
-                    is_all_silence = False               
+                    is_all_silence = False
                 audio_frames.append(audioframe)
+            if aborted:
+                break
 
              # 检测状态变化
             current_speaking = not is_all_silence
@@ -423,11 +446,11 @@ class BaseAvatar:
                         alpha = min(1.0, (time.time() - _transition_start) / _transition_duration)
                         combine_frame = cv2.addWeighted(_last_speaking_frame, 1-alpha, target_frame, alpha, 0)
                     else:
-                        combine_frame = target_frame
+                        combine_frame = target_frame.copy()   # [NYX-HARD r2] never hand out the cached frame — putText below mutates
                     # 缓存静音帧
                     _last_silent_frame = combine_frame.copy()
                 else:
-                    combine_frame = target_frame
+                    combine_frame = target_frame.copy()       # same reason
             else:
                 self.speaking = True
                 try:

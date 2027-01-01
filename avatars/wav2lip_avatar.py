@@ -41,6 +41,7 @@ from avatars.base_avatar import BaseAvatar
 
 from tqdm import tqdm
 from utils.logger import logger
+from utils.safety import validate_safe_id, resolve_child_path
 from utils.image import read_imgs, mirror_index
 from utils.device import initialize_device
 from registry import register
@@ -70,7 +71,8 @@ def load_model(path):
     return model.eval()
 
 def load_avatar(avatar_id):
-    avatar_path = f"./data/avatars/{avatar_id}"
+    avatar_id = validate_safe_id(avatar_id, "avatar_id")
+    avatar_path = resolve_child_path("./data/avatars", avatar_id)
     full_imgs_path = f"{avatar_path}/full_imgs" 
     face_imgs_path = f"{avatar_path}/face_imgs" 
     coords_path = f"{avatar_path}/coords.pkl"
