@@ -383,6 +383,7 @@ class MuseEyeRenderer:
         self.brain = brain
         self.landmarks = self._bake(frames_bgr)
         self.n = len(frames_bgr)
+        self._mask_cache = {}   # [NYX-EYES v1.8.1] feathered iris-patch alphas
 
     @staticmethod
     def _bake(frames_bgr):
@@ -513,17 +514,43 @@ class MuseEyeRenderer:
             lim = 0.4 * lm["span"]
             dx = _clampf(dx, -lim, lim)
             dy = _clampf(dy, -lim, lim)
-            x0, y0 = pts.min(0).astype(int)
-            x1, y1 = pts.max(0).astype(int)
-            x0, y0 = max(0, x0 - 2), max(0, y0 - 2)
-            x1, y1 = min(img.shape[1], x1 + 2), min(img.shape[0], y1 + 2)
+            # [NYX-EYES v1.8.1] Circular iris-centred patch with a feathered
+            # alpha rim. The old rectangular bbox write-back of a
+            # BORDER_REPLICATE warp pasted hard-edged square seams over the
+            # eye — Legion: "the eyes look square".
+            if ic is None:
+                cx, cy = pts[:, 0].mean(), pts[:, 1].mean()
+            else:
+                cx, cy = float(ic[0]), float(ic[1])
+            r = 1.2 * float(np.hypot(*((pts.max(0) - pts.min(0)) / 2.0)))
+            r = max(5.0, min(r, 0.45 * lm["span"]))
+            x0 = max(0, int(cx - r)); y0 = max(0, int(cy - r))
+            x1 = min(img.shape[1], int(cx + r) + 1)
+            y1 = min(img.shape[0], int(cy + r) + 1)
             seg = img[y0:y1, x0:x1]
-            if seg.size == 0:
+            if seg.size == 0 or y1 - y0 < 4 or x1 - x0 < 4:
                 continue
             M = np.float32([[1, 0, dx], [0, 1, dy]])
-            warped = cv2.warpAffine(seg, M, (x1 - x0, y1 - y0), borderMode=cv2.BORDER_REPLICATE)
-            img[y0:y1, x0:x1] = warped
+            warped = cv2.warpAffine(seg, M, (x1 - x0, y1 - y0),
+                                    borderMode=cv2.BORDER_REFLECT_101)
+            alpha = self._iris_mask(x1 - x0, y1 - y0, cx - x0, cy - y0, r)
+            img[y0:y1, x0:x1] = (warped * alpha
+                                 + seg.astype(np.float32) * (1.0 - alpha)
+                                 ).astype(np.uint8)
         return img
+
+    def _iris_mask(self, w, h, cx, cy, r):
+        """Feathered disc alpha (1 at iris core, 0 at r) — cached per geometry."""
+        key = (w, h, int(round(cx)), int(round(cy)), int(round(r)))
+        m = self._mask_cache.get(key)
+        if m is None:
+            yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+            d = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2) / max(r, 1e-6)
+            a = np.clip(1.0 - (d - 0.60) / 0.40, 0.0, 1.0)
+            a = cv2.GaussianBlur(a, (0, 0), max(0.8, r * 0.15))
+            m = a[..., None].astype(np.float32)
+            self._mask_cache[key] = m
+        return m
 
 
 # ---------------------------------------------------------------------------
