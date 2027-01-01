@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """[NYXCHAT] nyxchat-ctl — launch-panel start/stop switch for NyxChat. r1 2026-12-31.
 
-Tiny always-on control service (:8012). The launch page links here; the page
+Tiny always-on control service (:8014). The launch page links here; the page
 itself offers Start / Stop / Open Avatar. NyxChat itself stays DISABLED in
 systemd — it only runs when Legion presses the button (standing order 2026-12-31).
 
 Origin-locked: loopback + Astraea (tunnel) only, unless NYXCHAT_CTL_LAN_OPEN=true.
+POSTs additionally require same-site Origin/Referer when a browser sends one
+([NYX-SEC] cross-site form/fetch CSRF guard, r1 review 2026-12-31).
 """
 import json
 import os
@@ -54,6 +56,7 @@ async function poll(){ try{
   document.getElementById('start').disabled = s.running;
   document.getElementById('stop').disabled = !s.running;
 }catch(e){ document.getElementById('state').textContent='ctl unreachable'; }}
+document.getElementById('open').href = 'http://' + location.hostname + ':8011/index.html';
 poll(); setInterval(poll, 5000);
 </script></body></html>"""
 
@@ -63,22 +66,45 @@ def systemctl(*args):
                           capture_output=True, text=True, timeout=30)
 
 
+_VERSION_CACHE = None  # [NYX-SEC r1] git describe once, not every 5 s poll
+
+
+def repo_version():
+    global _VERSION_CACHE
+    if _VERSION_CACHE is None:
+        try:
+            _VERSION_CACHE = subprocess.run(
+                ["git", "-C", REPO, "describe", "--tags"],
+                capture_output=True, text=True, timeout=10).stdout.strip() or "unknown"
+        except Exception:
+            return "unknown"
+    return _VERSION_CACHE
+
+
 def status():
     r = systemctl("is-active", UNIT)
     running = r.stdout.strip() == "active"
-    ver = "unknown"
-    try:
-        ver = subprocess.run(["git", "-C", REPO, "describe", "--tags"],
-                             capture_output=True, text=True, timeout=10).stdout.strip() or ver
-    except Exception:
-        pass
     return {"running": running, "unit_state": r.stdout.strip(),
-            "version": ver, "ctl_uptime_s": int(time.time() - T0)}
+            "version": repo_version(), "ctl_uptime_s": int(time.time() - T0)}
 
 
 class H(BaseHTTPRequestHandler):
     def _allowed(self):
         return LAN_OPEN or self.client_address[0] in ALLOWED
+
+    def _samesite(self):
+        """[NYX-SEC] POST guard: a browser must present an Origin/Referer whose
+        host matches our Host header (curl/tools send none → allowed; a random
+        webpage on another host is the CSRF case and is rejected)."""
+        origin = self.headers.get("Origin") or self.headers.get("Referer")
+        if not origin:
+            return True
+        try:
+            from urllib.parse import urlparse
+            host = urlparse(origin).netloc
+            return bool(host) and host == (self.headers.get("Host") or host)
+        except Exception:
+            return False
 
     def _send(self, code, body, ctype="application/json"):
         raw = body.encode() if isinstance(body, str) else json.dumps(body).encode()
@@ -101,6 +127,8 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._allowed():
             return self._send(403, {"error": "origin not allowed"})
+        if not self._samesite():
+            return self._send(403, {"error": "cross-site POST blocked"})
         if self.path == "/api/start":
             r = systemctl("start", UNIT)
             return self._send(200, {"ok": r.returncode == 0, "stderr": r.stderr[-200:]})

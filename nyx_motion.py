@@ -25,9 +25,9 @@ def frame_at(t):
     rot = 1.15 * math.sin(p + 0.4) + 0.35 * math.sin(2 * p + 2.8)   # degrees
     a = math.radians(rot)
     ca, sa = math.cos(a), math.sin(a)
-    M = np_mat = cv2.getRotationMatrix2D((cx, cy), rot, zoom)
-    M[0, 2] += dx - (ca - 1) * cx + sa * cy   # undo rotation's translation, apply pan
-    M[1, 2] += dy - sa * cx - (ca - 1) * cy
+    M = cv2.getRotationMatrix2D((cx, cy), rot, zoom)   # already centres rot+zoom on (cx,cy)
+    M[0, 2] += dx                                      # pan only — review r1: extra terms undid centring
+    M[1, 2] += dy
     return cv2.warpAffine(img, M, (w, h), flags=cv2.INTER_LANCZOS4,
                           borderMode=cv2.BORDER_REFLECT)
 

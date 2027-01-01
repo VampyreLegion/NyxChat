@@ -14,8 +14,10 @@ class KokoroTTS(BaseTTS):
     """Local Kokoro-FastAPI TTS (OpenAI-compatible /v1/audio/speech). No phone-home."""
     def txt_to_audio(self, msg: tuple[str, dict]):
         text, textevent = msg
+        textevent = textevent or {}                      # [NYX-HARD] None-safe
+        tts_cfg = textevent.get("tts") or {}
         url = getattr(self.opt, "KOKORO_URL", None) or "http://127.0.0.1:8880/v1/audio/speech"
-        voice = (textevent.get("tts", {}).get("ref_file")
+        voice = (tts_cfg.get("ref_file")
                  or getattr(self.opt, "REF_FILE", None) or "bf_isabella")
         t = time.time()
         try:
@@ -30,11 +32,8 @@ class KokoroTTS(BaseTTS):
             logger.exception("kokoro tts request failed")
             return
         logger.info(f"-------kokoro tts time:{time.time()-t:.4f}s")
-        self.input_stream.seek(0)
-        self.input_stream.write(r.content)
-        self.input_stream.seek(0)
+        stream = self.__create_bytes_stream(BytesIO(r.content))   # [NYX-HARD] fresh buffer per request
 
-        stream = self.__create_bytes_stream(self.input_stream)
         streamlen = stream.shape[0]
         idx = 0
         while streamlen >= self.chunk and self.state == State.RUNNING:
@@ -47,8 +46,15 @@ class KokoroTTS(BaseTTS):
             eventpoint.update(**textevent)
             self.parent.put_audio_frame(stream[idx:idx+self.chunk], eventpoint)
             idx += self.chunk  # [NYX-AUDIO-FIX] was idx += 1: only first ~33 ms ever streamed
-        self.input_stream.seek(0)
-        self.input_stream.truncate()
+        if 0 < streamlen < self.chunk and self.state == State.RUNNING:
+            # [NYX-TAIL] pad & emit the final short remainder (was dropped, clipping
+            # up to 20 ms of speech tail)
+            tail = np.pad(stream[idx:idx+streamlen], (0, self.chunk - streamlen))
+            ep = {"text": text}
+            if idx == 0:
+                ep["status"] = "start"     # whole utterance shorter than one chunk
+            ep.update(**textevent)
+            self.parent.put_audio_frame(tail, ep)
 
     def __create_bytes_stream(self, byte_stream):
         stream, sample_rate = sf.read(byte_stream)

@@ -24,7 +24,7 @@ import sys
 import time
 import queue
 from queue import Queue
-from threading import Thread, Event
+from threading import Thread, Event, Lock
 
 import numpy as np
 import cv2
@@ -178,15 +178,19 @@ class DittoReal(BaseAvatar):
         self.audio_q: Queue = Queue()
 
         # feed timeline = what run_chunk windows were built from:
-        #   feed[0:PREPEND_SILENCE] = prepad zeros, then stepped real/pad audio.
-        self._feed = np.zeros(0, dtype=np.float32)
-        self._feed_speaking = np.zeros(0, dtype=np.int8)  # 1 = real audio samples
+        #   absolute index 0..PREPEND_SILENCE = prepad zeros, then stepped real/pad audio.
+        # _feed holds only the live window [_feed_base, _stepped); consumed head is
+        # trimmed each step (review r1 fix: unbounded np.concatenate was O(n²)).
+        self._lock = Lock()                    # guards _feed/_feed_speaking/_stepped/_pending_eps
         self._feed = np.zeros(PREPEND_SILENCE, dtype=np.float32)
         self._feed_speaking = np.zeros(PREPEND_SILENCE, dtype=np.int8)
-        self._stepped = PREPEND_SILENCE   # feed length already materialised
+        self._feed_base = 0                    # absolute index of _feed[0]
+        self._stepped = PREPEND_SILENCE        # absolute length of feed materialised
+        self._carry_item = None                # partial chunk carried to next step (keeps order)
         self._frame_k = 0
-        self._pending_eps = []            # [(feed_pos, eventpoint), ...]
+        self._pending_eps = []                 # [(abs_pos, eventpoint), ...]
         self.align_offset = ALIGN_OFFSET_SAMPLES
+        self._trim_margin = 640 * 20           # frames of head kept behind the writer
 
     # ---- audio input (overrides base: base routes into self.asr) ----------
     def put_audio_frame(self, audio_chunk, datainfo: dict = {}):
@@ -198,54 +202,76 @@ class DittoReal(BaseAvatar):
             self.tts.flush_talk()
         self.custom_audiotype = 0
 
-    # ---- feed-timeline helpers (driver thread only) ------------------------
+    # ---- feed-timeline helpers (driver thread only; lock guards writers/readers)
     def _ensure_stepped(self, upto):
-        """Extend feed timeline to `upto` samples, pulling from audio_q;
-        starved stretches are silence (type-1)."""
-        while self._stepped < upto:
-            need = min(STEP_SAMPLES, upto - self._stepped)
-            parts, flags, got = [], [], 0
-            while got < need:
+        """Extend feed timeline to absolute `upto`, pulling real audio from
+        audio_q in arrival order (a partial chunk is CARRIED to the next step,
+        never re-queued — review r1: re-queue reordered audio). Starved
+        stretches become silence (type-1). Consumed head is trimmed so the
+        buffers stay O(window), not O(session)."""
+        if upto > self._stepped + 16000:
+            logger.warning(f"[ditto] reader starved: frame needs lag > {(upto-self._stepped)/16000:.2f}s")
+        parts, spk_flags, eps, got = [], [], [], 0
+        while got < upto - self._stepped:
+            need = upto - self._stepped - got
+            item = self._carry_item
+            if item is None:
                 try:
                     item = self.audio_q.get_nowait()
                 except queue.Empty:
                     break
-                chunk = item.data
-                if len(chunk) == 0:
-                    continue
-                if item.userdata:
-                    self._pending_eps.append((self._stepped + got, dict(item.userdata)))
-                take = min(len(chunk), need - got)
-                parts.append(chunk[:take]); flags.append(1); got += take
-                if take < len(chunk):
-                    # put the remainder back for the next step
-                    item.data = chunk[take:]
-                    if item.userdata:
-                        item.userdata = {}
-                    self.audio_q.put(item)
-            if got:
-                self._feed = np.concatenate([self._feed, np.concatenate(parts),
-                                             np.zeros(need - got, np.float32)])
-                self._feed_speaking = np.concatenate([self._feed_speaking,
-                                                      np.ones(got, np.int8),
-                                                      np.zeros(need - got, np.int8)])
-            else:
-                self._feed = np.concatenate([self._feed, np.zeros(need, np.float32)])
-                self._feed_speaking = np.concatenate([self._feed_speaking,
-                                                      np.zeros(need, np.int8)])
-            self._stepped += need
+            chunk = np.asarray(item.data, dtype=np.float32)
+            if len(chunk) == 0:
+                item = None
+                continue
+            take = min(len(chunk), need)
+            if item.userdata:
+                eps.append((self._stepped + got, dict(item.userdata)))
+            parts.append(chunk[:take]); spk_flags.append(1); got += take
+            if take < len(chunk):
+                item.data = chunk[take:]
+                item.userdata = {}          # eventpoint already recorded at its position
+                self._carry_item = item     # stays at HEAD of the stream next step
+                break
+            self._carry_item = None
+        seg = (np.concatenate(parts) if got else np.zeros(0, np.float32))
+        seg_spk = (np.ones(got, np.int8) if got else np.zeros(0, np.int8))
+        with self._lock:
+            self._feed = np.concatenate([self._feed, seg,
+                                         np.zeros(upto - self._stepped - got, np.float32)])
+            self._feed_speaking = np.concatenate([self._feed_speaking, seg_spk,
+                                                  np.zeros(upto - self._stepped - got, np.int8)])
+            self._stepped = max(self._stepped, upto)
+            self._pending_eps.extend(eps)
+            # trim head behind the writer's reach
+            fk = getattr(self, "_frame_k", 0)
+            new_base = max(0, min(fk * SAMPLES_PER_FRAME + self.align_offset - self._trim_margin,
+                                  self._stepped - 2 * SAMPLES_PER_FRAME))
+            drop = new_base - self._feed_base
+            if drop > 0:
+                self._feed = self._feed[drop:]
+                self._feed_speaking = self._feed_speaking[drop:]
+                self._feed_base = new_base
+
+    def _window_for_step(self, step_start):
+        """Zero-padded run_chunk window starting at absolute feed index (driver thread)."""
+        with self._lock:
+            s0 = max(step_start, self._feed_base) - self._feed_base
+            seg = self._feed[s0:s0 + SPLIT_LEN]
+        if len(seg) < SPLIT_LEN:
+            seg = np.pad(seg, (0, SPLIT_LEN - len(seg)))
+        return seg.astype(np.float32)
 
     # ---- ditto driver: run_chunk cadence ------------------------------------
     def _ditto_driver(self, quit_event):
         k = 0
+        next_step = PREPEND_SILENCE   # same window schedule as r1 (align_offset calibrated on it)
         while not quit_event.is_set():
-            self._ensure_stepped(self._stepped + STEP_SAMPLES)
-            start = self._stepped - STEP_SAMPLES
-            window = self._feed[start:start + SPLIT_LEN]
-            if len(window) < SPLIT_LEN:
-                window = np.pad(window, (0, SPLIT_LEN - len(window)))
+            self._ensure_stepped(next_step + STEP_SAMPLES)
+            window = self._window_for_step(next_step)
+            next_step += STEP_SAMPLES
             t0 = time.perf_counter()
-            self.sdk.run_chunk(window.astype(np.float32), CHUNKSIZE)
+            self.sdk.run_chunk(window, CHUNKSIZE)
             # output backpressure — same policy as BaseAvatar.render
             buffer_size = self.output.get_buffer_size() if hasattr(self.output, 'get_buffer_size') else 0
             if buffer_size >= 5:
@@ -265,27 +291,25 @@ class DittoReal(BaseAvatar):
         frame = np.ascontiguousarray(
             np.clip(rgb, 0, 255).astype(np.uint8)[:, :, ::-1])  # rgb → bgr
 
-        start = k * SAMPLES_PER_FRAME + self.align_offset
+        start = k * SAMPLES_PER_FRAME + self.align_offset   # absolute feed coords
         end = start + SAMPLES_PER_FRAME
         a = np.zeros(SAMPLES_PER_FRAME, np.float32)
         sp = np.zeros(SAMPLES_PER_FRAME, np.int8)
-        feed = self._feed                    # GIL-safe snapshots
-        speak = self._feed_speaking
-        hi = min(end, self._stepped, len(feed))
-        s0, s1 = max(0, start), max(0, hi)
-        if s1 > s0:
-            a[s0 - start:s1 - start] = feed[s0:s1]
-            sp[s0 - start:s1 - start] = speak[s0:s1]
-
         userdata = {}
-        keep = []
-        for pos, ep in self._pending_eps:
-            if pos < end:
-                userdata.update(ep)
-                self.notify(ep)
-            else:
-                keep.append((pos, ep))
-        self._pending_eps = keep
+        with self._lock:
+            base = self._feed_base
+            hi = min(end, self._stepped, base + len(self._feed))
+            s0, s1 = max(start, base), max(start, hi)
+            if s1 > s0:
+                a[s0 - start:s1 - start] = self._feed[s0 - base:s1 - base]
+                sp[s0 - start:s1 - start] = self._feed_speaking[s0 - base:s1 - base]
+            fired = [i for i, (pos, ep) in enumerate(self._pending_eps) if pos < end]
+            for i in fired:
+                userdata.update(self._pending_eps[i][1])
+            for i in reversed(fired):
+                self._pending_eps.pop(i)
+        for ep in (userdata,) if userdata else ():
+            self.notify(ep)
 
         t0 = 0 if sp[:SAMPLES_PER_FRAME // 2].any() else 1
         t1 = 0 if sp[SAMPLES_PER_FRAME // 2:].any() else 1

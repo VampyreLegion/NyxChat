@@ -325,8 +325,8 @@ async def delete_avatar(request):
         avatars_root = _avatars_root(request)
         avatar_dir = os.path.abspath(os.path.join(avatars_root, avatar_id))
 
-        # 安全检查：防止路径穿越
-        if avatar_dir != avatars_root and not avatar_dir.startswith(avatars_root + os.sep):
+        # 安全检查：防止路径穿越（avatar_id='.' 命中 root 本身 — 必须拒绝）
+        if avatar_dir == avatars_root or not avatar_dir.startswith(avatars_root + os.sep):
             return json_error("Invalid avatar_id", code=400)
 
         if os.path.isdir(avatar_dir):
@@ -347,8 +347,8 @@ async def get_avatar_thumbnail(request):
         avatars_root = _avatars_root(request)
         avatar_dir = os.path.abspath(os.path.join(avatars_root, avatar_id or ''))
 
-        # 安全检查：防止路径穿越
-        if avatar_dir != avatars_root and not avatar_dir.startswith(avatars_root + os.sep):
+        # 安全检查：防止路径穿越（thumbnail 只允许 root 子目录）
+        if avatar_dir == avatars_root or not avatar_dir.startswith(avatars_root + os.sep):
             return json_error("Invalid avatar_id", code=400)
 
         rel = _thumbnail_rel_path(avatar_dir)

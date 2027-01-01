@@ -16,8 +16,6 @@
 ###############################################################################
 
 # server.py
-from flask import Flask, render_template,send_from_directory,request, jsonify
-#from flask_sockets import Sockets
 import base64
 import json
 #import gevent
@@ -56,8 +54,6 @@ import gc
 from dotenv import load_dotenv
 
 
-app = Flask(__name__)
-#sockets = Sockets(app)
 opt = None
 model = None
 global_avatars = {} # avatar_id: payload
@@ -94,7 +90,10 @@ def build_avatar_session(sessionid:str, params:dict)->BaseAvatar:
         opt_this.REF_TEXT = ref_text
     custom_config=params.get('custom_config','') #动作编排配置
     if custom_config:
-        opt_this.customopt = json.loads(custom_config)
+        try:
+            opt_this.customopt = json.loads(custom_config)
+        except (ValueError, TypeError) as e:   # [NYX-SEC] bad JSON must not 500 the offer
+            logger.warning(f"invalid custom_config ignored: {e}")
 
     avatar_session = registry.create("avatar", opt.model, opt=opt_this, model=model, avatar=avatar_this)
     return avatar_session
@@ -112,6 +111,8 @@ async def download_record(request):
     sessionid = request.match_info.get('sessionid')
     if not sessionid:
         return web.Response(status=400, text="sessionid is required")
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", sessionid):   # [NYX-SEC] no path injection
+        return web.Response(status=400, text="invalid sessionid")
     
     record_file = os.path.join('data', 'record', f"{sessionid}.mp4")
     
@@ -195,7 +196,7 @@ def main():
     # Configure default CORS settings.
     cors = aiohttp_cors.setup(appasync, defaults={
             "*": aiohttp_cors.ResourceOptions(
-                allow_credentials=True,
+                allow_credentials=False,   # [NYX-SEC] "*" + credentials is invalid per CORS spec; nothing sends cookies
                 expose_headers="*",
                 allow_headers="*",
             )
@@ -216,6 +217,8 @@ def main():
                                       "describe", "--tags"], text=True, stderr=_sp.DEVNULL).strip()
         except Exception: _tag = f"v{_ver}-untagged"
         logger.info(f"NyxChat {_tag} (VERSION file v{_ver}) — avatar={opt.avatar_id} engine={opt.model}")
+        from server.routes import set_build_info   # [NYXCHAT] expose same truth at GET /version + UI badge
+        set_build_info(_ver, _tag)
     except Exception as _e:
         logger.warning(f"NyxChat version banner failed: {_e}")
     logger.info('start http server; http://<serverip>:'+str(opt.listenport))

@@ -92,7 +92,8 @@
 
 <nav class="navbar navbar-dark" style="background: linear-gradient(135deg, #4361ee, #3f37c9); box-shadow: 0 2px 10px rgba(0,0,0,0.1);">
     <div class="container-fluid px-4">
-        <span class="navbar-brand"><i class="bi bi-camera-video-fill me-2"></i>NyxChat</span>
+        <span class="navbar-brand"><i class="bi bi-camera-video-fill me-2"></i>NyxChat
+            <span id="buildTag" class="badge text-bg-secondary align-middle ms-2" style="font-size:.65rem;">v…</span></span>
         <div class="d-flex gap-2">
             <span class="session-badge disconnected" id="statusBadge"><span class="status-dot off"></span>Disconnected</span>
             <span class="text-white-50 small" id="sessionIdDisplay">SID: -</span>
@@ -245,6 +246,12 @@
 </div>
 
 <script>
+// [NYXCHAT] release badge — same truth the startup banner and GitHub tag carry
+fetch('/version').then(r=>r.json()).then(d=>{
+    const t=(d.data&&(d.data.tag||d.data.version))||'?';
+    const el=document.getElementById('buildTag');
+    if(el) el.textContent='v'+String(t).replace(/^v/,'');
+}).catch(()=>{});
 let pc = null;
 let sessionid = null;
 // data channel (receives subtitles and other messages)
@@ -330,7 +337,7 @@ function start() {
         const a = document.getElementById('audio');
         a.muted = false; a.volume = 1.0;
         a.play().catch(()=>{});
-        const ctx = new (window.AudioContext||window.webkitAudioContext)();
+        const ctx = window.__unlockctx || (window.__unlockctx = new (window.AudioContext||window.webkitAudioContext)());
         ctx.resume().then(()=>ctx.suspend());
     } catch(e) {}
     document.getElementById('offerError').style.display = 'none';
@@ -355,7 +362,7 @@ function start() {
                 if (bar) { bar.style.width = Math.min(100, peak/96*100).toFixed(0)+'%'; bar.dataset.peak = peak; }
                 setTimeout(tick, 100);
             })();
-            setInterval(async () => { try {
+            window.__rxInterval = setInterval(async () => { try {
                 const pcs = window.pc; if(!pcs) return;
                 const st = await pcs.getStats(); let rx=0;
                 st.forEach(r => { if (r.type==='inbound-rtp' && r.kind==='audio') rx = r.bytesReceived|0; });
@@ -368,7 +375,11 @@ function start() {
     });
     pc.addEventListener('connectionstatechange', () => {
         if (pc.connectionState === 'connected') updateStatus(true);
-        else if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') { updateStatus(false); setSessionId(null); }
+        else if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
+            window.__rxan = null;                    // [NYX-LEAK] stop the rx tick loop
+            clearInterval(window.__rxInterval);      // [NYX-LEAK] and its stats timer
+            updateStatus(false); setSessionId(null);
+        }
     });
 
     // --- DataChannel: created when the connection is established, receives subtitles ---
@@ -401,6 +412,8 @@ function start() {
 function stop() {
     if (dc) { dc.close(); dc = null; }
     if (pc) { pc.close(); pc = null; }
+    window.__rxan = null;                    // [NYX-LEAK] same cleanup as disconnect path
+    clearInterval(window.__rxInterval);
     updateStatus(false);
     setSessionId(null);
     document.getElementById('btnStart').style.display = 'inline-block';

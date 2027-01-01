@@ -3,10 +3,31 @@ import time
 import threading
 import json
 import os
+import ipaddress
+import socket
 import requests
 import cv2
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlparse
 from utils.logger import logger
+
+
+def _notify_url_allowed(url: str) -> bool:
+    """[NYX-SEC] SSRF guard: http/https only, and the host must not resolve to
+    loopback/private/link-local space (this box hosts Basalt/Kokoro/ctl on
+    loopback — a user-supplied callback must not be pointed at them)."""
+    try:
+        u = urlparse(url)
+        if u.scheme not in ("http", "https") or not u.hostname:
+            return False
+        for info in socket.getaddrinfo(u.hostname, None):
+            ip = ipaddress.ip_address(info[4][0])
+            if (ip.is_private or ip.is_loopback or ip.is_link_local
+                    or ip.is_reserved or ip.is_multicast):
+                return False
+        return True
+    except Exception:
+        return False
 
 class AvatarTask:
     def __init__(self, task_id, model_type, avatar_id, params, notify_url=None):
@@ -176,7 +197,9 @@ class TaskManager:
     def _notify(self, task):
         if not task.notify_url:
             return
-
+        if not _notify_url_allowed(task.notify_url):   # [NYX-SEC] SSRF guard r1
+            logger.warning(f"Blocked notify_url for task {task.task_id}: {task.notify_url}")
+            return
         try:
             payload = task.to_dict()
             logger.info(f"Sending notification for task {task.task_id} to {task.notify_url}")

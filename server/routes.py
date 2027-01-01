@@ -267,9 +267,22 @@ async def index(request):
     raise web.HTTPFound(f'/{pagename}')
 
 
+BUILD = {"version": "unknown", "tag": "unknown"}   # [NYXCHAT] set at startup from VERSION+git
+
+
+def set_build_info(version: str, tag: str):
+    BUILD.update({"version": version, "tag": tag})
+
+
+async def get_version(request):
+    """GET /version — release number the running server identifies as."""
+    return json_ok(data=dict(BUILD))
+
+
 def setup_routes(app):
     """注册所有路由到 aiohttp app"""
     app.router.add_get("/", index)
+    app.router.add_get("/version", get_version)   # [NYXCHAT] release badge source
     app.router.add_post("/human", human)
     app.router.add_post("/humanaudio", humanaudio)
     app.router.add_post("/set_audiotype", set_audiotype)
