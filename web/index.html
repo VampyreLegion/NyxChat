@@ -86,7 +86,7 @@
         .subtitle-item.user { background: #e0f7fa; text-align: right; }
         .subtitle-item.bot { background: #ffe0b2; text-align: left; }
         .subtitle-empty { color: #94a3b8; text-align: center; padding-top: 90px; }
-    .thinking-badge { display: none; font-size: 0.78rem; color: #0f766e; margin-left: auto; align-items: center; gap: 6px; }
+    .thinking-badge { display: none; font-size: 0.78rem; color: #0f766e; align-items: center; gap: 6px; }   /* [NYX-FEAT v1.5.1] no auto margin: stays beside title, button group owns right edge */
         .thinking-badge.active { display: inline-flex; }
         .thinking-dot { width: 8px; height: 8px; border-radius: 50%; background: #14b8a6; animation: nyxPulse 1s infinite ease-in-out; }
         @keyframes nyxPulse { 0%, 100% { opacity: .25; transform: scale(.85); } 50% { opacity: 1; transform: scale(1.1); } }
@@ -201,7 +201,7 @@
 
             <!-- Subtitles (DataChannel) -->
             <div class="glass-card">
-                <div class="card-header d-flex align-items-center gap-1"><i class="bi bi-subtitles me-1"></i> Subtitles (DataChannel)<span class="thinking-badge" id="thinkingBadge"><span class="thinking-dot"></span>Thinking…</span><button class="btn-outline-custom btn-sm ms-2 py-0 px-2" onclick="copyTranscript()" title="Copy transcript"><i class="bi bi-clipboard"></i></button><button class="btn-outline-custom btn-sm py-0 px-2" onclick="downloadTranscript()" title="Download transcript (.txt)"><i class="bi bi-download"></i></button><button class="btn-outline-custom btn-sm py-0 px-2" id="btnKiosk" onclick="toggleKiosk()" title="Theater / kiosk view (Esc exits)"><i class="bi bi-arrows-fullscreen"></i></button></div>
+                <div class="card-header d-flex align-items-center gap-1"><i class="bi bi-subtitles me-1"></i> Subtitles (DataChannel)<span class="thinking-badge" id="thinkingBadge"><span class="thinking-dot"></span>Thinking…</span><span class="ms-auto d-inline-flex gap-1"><button class="btn-outline-custom btn-sm py-0 px-2" onclick="copyTranscript()" title="Copy transcript"><i class="bi bi-clipboard"></i></button><button class="btn-outline-custom btn-sm py-0 px-2" onclick="downloadTranscript()" title="Download transcript (.txt)"><i class="bi bi-download"></i></button><button class="btn-outline-custom btn-sm py-0 px-2" id="btnKiosk" onclick="toggleKiosk()" title="Theater / kiosk view (Esc exits)"><i class="bi bi-arrows-fullscreen"></i></button></span></div>
                 <div class="card-body">
                     <div class="subtitle-list" id="subtitleContainer">
                         <div class="subtitle-empty">Subtitles will appear here after connecting...</div>
