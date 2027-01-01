@@ -229,7 +229,12 @@ class EyeBrain:
             self._mp_face = mptv.FaceLandmarker.create_from_options(opts)
             # [NYX-VISION v1.8.0] If VisionService is active on this session,
             # reuse its decoded frame stream instead of opening a second reader.
-            if self._frame_provider is not None and self._frame_provider() is not None:
+            # [NYX-EYES v1.8.9] r21: same (None, 0.0) trap here too — claiming
+            # "shared" on Vision's empty pre-first-frame tuple logged a
+            # misleading line and skipped opening our own source for one tick.
+            _sh = self._frame_provider() if self._frame_provider is not None else None
+            if (_sh is not None and _sh[0] is not None
+                    and (time.time() - float(_sh[1])) < 3.0):
                 self._cam_src = "shared"
                 self._camera = None
                 logger.info("[nyx-eyes] follow-me sharing VisionService camera stream")
@@ -300,7 +305,10 @@ class EyeBrain:
                 pos_x = (ex - 0.5) * 2.8
                 pos_y = (ey - 0.45) * 2.2
                 yaw = pos_x + (lm[NOSE].x - ex) * 2.2
-                pitch = pos_y + (lm[NOSE].y - ey) * 2.5
+                # [v1.8.9] r21: a neutral face puts the nose tip ~0.08 BELOW the
+                # eye line — without this baseline every viewer got a permanent
+                # downcast stare. Subtract the neutral offset before gain.
+                pitch = pos_y + ((lm[NOSE].y - ey) - 0.08) * 2.5
                 with self.lock:
                     self._viewer = np.array(
                         [_clampf(yaw, -1, 1), _clampf(-pitch, -1, 1)], np.float32)
@@ -536,7 +544,10 @@ class MuseEyeRenderer:
             img[y0:y1, x0:x1] = np.clip(
                 img[y0:y1, x0:x1] * (1 - m) + layer * m, 0, 255).astype(np.uint8)
             if blink > 0.25:
-                arc = np.stack([xs_, np.minimum(cur_y, h - 1)], 1).astype(np.int32)
+                # arc stops at the real eye corners (r21: was bleeding 1-2 px
+                # of flat line past the canthi since xs_ spans the padded box)
+                m_arc = (xs_ >= float(poly[:, 0].min())) & (xs_ <= float(poly[:, 0].max()))
+                arc = np.stack([xs_[m_arc], np.minimum(cur_y[m_arc], h - 1)], 1).astype(np.int32)
                 lcol = tuple(int(c) for c in (lash_col * 0.85).tolist())
                 cv2.polylines(img, [arc], False, lcol, 1, cv2.LINE_AA)
         return img

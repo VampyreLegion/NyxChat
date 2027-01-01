@@ -1032,12 +1032,29 @@ function setEyeMode(mode) {
         // [NYX-EYES v1.8.8] r20: honest Follow-me toast — only say she can see
         // you when the engine actually has a camera source with a face lock.
         if (mode === 'camera') {
-            const tracking = d.data.source && d.data.last_face_age_s !== null
-                             && d.data.last_face_age_s !== undefined;
-            showToast(tracking
-                ? 'Follow-me: she can see you. Look around.'
+            // [NYX-EYES v1.8.9] r21: status is sampled microseconds after the
+            // capture thread spawns, so last_face_age_s is null even when the
+            // camera works — gate the initial toast on SOURCE only, then
+            // re-check once after the first frames land before promising eyes.
+            const camUp = !!d.data.source;
+            showToast(camUp
+                ? 'Follow-me on (' + d.data.source + ') — finding your face…'
                 : 'Follow-me armed, but no camera feed yet — idle eye behaviour meanwhile.',
-                tracking ? 'success' : 'warning');
+                camUp ? 'success' : 'warning');
+            if (camUp) setTimeout(() => {
+                fetch('/set_eyes', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ sessionid: String(sessionid), mode: 'camera' }),
+                }).then(r => r.json()).then(d2 => {
+                    if (d2.code === 0 && d2.data.mode === 'camera') {
+                        const locked = d2.data.last_face_age_s !== null
+                                       && d2.data.last_face_age_s !== undefined;
+                        showToast(locked ? 'Follow-me: she can see you. Look around.'
+                                         : 'Follow-me: camera up, but no face in view yet.',
+                                  locked ? 'success' : 'warning');
+                    }
+                }).catch(() => {});
+            }, 2500);
         } else {
             showToast('Eyes: ' + mode, 'success');
         }
