@@ -197,14 +197,20 @@ class MuseReal(BaseAvatar):
                 h, w = im.shape[:2]
                 low = np.zeros((h, w), bool)
                 low[int(h * 0.55):, :] = True
-                return low & ((im[..., 2] - im[..., 1]) > 25) & (im[..., 0] < 190)
+                # [NYX-LIPC v3] v1.8.4's R<190 gate EXCLUDED pink lips
+                # entirely — the remap silently never fired on talking frames
+                # (Legion: "lips still the same"). Detect lip REDness
+                # (R dominates both channels), any brightness.
+                return (low & ((im[..., 2] - im[..., 1]) > 30)
+                        & ((im[..., 2] - im[..., 0]) > 20) & (im[..., 2] > 110))
 
             lm_s, lm_t = _lips(src), _lips(tgt)
             if lm_s.sum() >= 40 and lm_t.sum() >= 40:
                 wgt = cv2.GaussianBlur(lm_s.astype(np.float32), (0, 0), 2.0)[..., None]
-                sm = src[lm_s].mean(0); ss = src[lm_s].std(0) + 1e-6
+                sm = src[lm_s].mean(0)
+                ss = np.maximum(src[lm_s].std(0), 4.0)
                 tm = tgt[lm_t].mean(0); ts = tgt[lm_t].std(0)
-                scale = np.clip(ts / ss, 0.55, 1.8)
+                scale = np.clip(ts / ss, 0.55, 1.45)
                 mapped = (src - sm) * scale + tm
                 res_frame = np.clip(src * (1 - wgt) + mapped * wgt, 0, 255).astype(np.uint8)
         except Exception as e:

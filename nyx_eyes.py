@@ -444,17 +444,19 @@ class MuseEyeRenderer:
             return frame
         gaze, blink = self.brain.state(frame_idx)
         out = frame
+        gmag = float(np.hypot(*gaze))
+        # [NYX-EYES v1.8.5] ORDER: gaze FIRST, blink second. (a) _blink paints
+        # lid colour IN-PLACE over the frame; if _gaze ran second, its iris/bg
+        # cache could be built from an already-closed eye and poisoned forever
+        # (reviewer r17). (b) during a blink the lids paint over the moved
+        # iris, which is exactly right anyway.
+        if gmag > 0.06:
+            out = self._gaze(out, lm, gaze, max(gmag, 1e-6), frame_idx)
         if blink > 0.08:
             out = self._blink(out, lm, blink)
-        gmag = float(np.hypot(*gaze))
-        # [NYX-EYES v1.8.4] REST MEANS REST: v1.7.1 re-ran _gaze at zero gaze
-        # to symmetrise baked drift — but every re-paste risked seams, and
-        # Legion (looking at the actual render, repeatedly): "the still picture
-        # has the best eyes / two sets of eyes when alive". At rest we now
-        # touch NOTHING: the portrait's own eyes go to air unmodified. The warp
-        # runs only while there is genuine gaze movement (saccade / follow-me).
-        if gmag > 0.06:
-            out = self._gaze(out, lm, gaze, max(gmag, 1e-6))
+        # [NYX-EYES v1.8.4] REST MEANS REST: at gmag<=0.06 the portrait's own
+        # eyes go to air bit-identical (Legion: "the still picture has the
+        # best eyes"). Warp runs only for genuine saccades / follow-me.
         return out
 
     @staticmethod
@@ -498,28 +500,22 @@ class MuseEyeRenderer:
                      1, cv2.LINE_AA)
         return img
 
-    def _gaze(self, img, lm, gaze, mag):
-        # [NYX-EYES v1.8.3] ONLY the iris+pupil disc travels. v1.8.2 translated
-        # the whole eye segment inside an aperture mask — that dragged lashes,
-        # tear-duct and the OLD iris along (Legion: "two irises, moving lids,
-        # too much eye movement"). Now: sclera stays, a feathered iris disc is
-        # sampled from the shifted segment and painted over the original iris
-        # position too (r >= iris_r + |shift|) so no second iris can show.
-        # Amplitude halved vs v1.7.1 (0.12*span at mag 0.5) — natural gaze is
-        # small; big sweeps look manic.
+    def _gaze(self, img, lm, gaze, mag, frame_idx=-1):
+        # [NYX-EYES v1.8.3] ONLY the iris+pupil disc travels; amplitude kept
+        # gentle (0.12*span at mag 0.5) — natural gaze is small.
         amp = min(mag / 0.5, 1.0) * 0.12 * lm["span"]
         ux = float(gaze[0]) / max(mag, 1e-6)
         uy = float(gaze[1]) / max(mag, 1e-6) * 0.6
         lim = 0.25 * lm["span"]
         for grp, ic_key, ec_key in (("il", "il_c", "el_c"), ("ir", "ir_c", "er_c")):
             pts = lm[grp]
-            ic, ec = lm.get(ic_key), lm.get(ec_key)
-            if ic is None or ec is None:
-                dx, dy = ux * amp, uy * amp              # legacy bake: shared shift
+            ic = lm.get(ic_key)
+            if ic is None:
                 ic = pts.mean(0)
-            else:
-                dx = (ec[0] + ux * amp) - ic[0]          # re-centre + gaze
-                dy = (ec[1] + uy * amp) - ic[1]
+            # [NYX-EYES v1.8.5] shift RELATIVE TO THE PORTRAIT'S OWN iris
+            # (r17: adding the ec-ic re-centre the instant gmag crossed 0.06
+            # made the iris JUMP — that snap was the "second set of eyes").
+            dx, dy = ux * amp, uy * amp
             dx = _clampf(dx, -lim, lim)
             dy = _clampf(dy, -lim, lim)
             if grp == "il":
@@ -532,7 +528,7 @@ class MuseEyeRenderer:
             x1 = min(img.shape[1], int(pts_all[:, 0].max()) + pad + 1)
             y1 = min(img.shape[0], int(pts_all[:, 1].max()) + pad + 1)
             seg = img[y0:y1, x0:x1]
-            if seg.size == 0 or y1 - y0 < 6 or x1 - y0 < 0 or x1 - x0 < 6:
+            if seg.size == 0 or y1 - y0 < 6 or x1 - x0 < 6:
                 continue
             H, W = y1 - y0, x1 - x0
             # aperture mask (feathered): everything outside stays pixel-identical
@@ -554,7 +550,10 @@ class MuseEyeRenderer:
             # spot. No rectangular/disc sample of the segment is ever pasted,
             # so lashes and tear-duct can never be dragged or duplicated.
             ox, oy = float(ic[0]) - x0, float(ic[1]) - y0
-            rk = ("irism", grp, x0, y0, x1, y1)
+            # [NYX-EYES v1.8.5] r17: cache keyed on frame_idx, NOT the integer
+            # bbox — motion-loop frames share bboxes but differ in pixels;
+            # reusing another frame's iris/bg caused cross-frame ghosting.
+            rk = ("irism", grp, frame_idx)
             got = self._mask_cache.get(rk)
             if got is None:
                 gray_w = cv2.cvtColor(seg, cv2.COLOR_BGR2GRAY).astype(np.float32)
