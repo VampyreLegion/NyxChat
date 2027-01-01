@@ -127,7 +127,10 @@ async function fetchLogs(){
     box.scrollTop = box.scrollHeight;
   }catch(e){ box.textContent = 'Failed to load logs.'; }
 }
-document.getElementById('open').href = location.protocol + '//' + location.hostname + ':8011/index.html';
+// [NYX-FEAT v1.5.2] host-aware avatar link: LAN IP -> :8011 direct; public/tunnel host -> nyxchat app hostname
+document.getElementById('open').href = /^[0-9.]+$/.test(location.hostname)
+  ? location.protocol + '//' + location.hostname + ':8011/index.html'
+  : 'https://nyxchat.nyxstudios.net/';
 poll(); setInterval(poll, 5000);
 </script></body></html>"""
 

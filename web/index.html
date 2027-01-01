@@ -291,7 +291,9 @@
 <script>
 // [NYX-FEAT] nyxchat-ctl lives on its own port — resolve immediately, don't wait on /version (r7 polish)
 const ctlCard = document.getElementById('ctlCard');
-if (ctlCard) ctlCard.href = location.protocol + '//' + location.hostname + ':8014/';
+if (ctlCard) ctlCard.href = /^[0-9.]+$/.test(location.hostname)
+        ? location.protocol + '//' + location.hostname + ':8014/'
+        : 'https://ctl.nyxstudios.net/';   // [NYX-FEAT v1.5.2] host-aware
 // [NYXCHAT] release badge — same truth the startup banner and GitHub tag carry
 fetch('/version').then(r=>r.json()).then(d=>{
     const t=(d.data&&(d.data.tag||d.data.version))||'?';
