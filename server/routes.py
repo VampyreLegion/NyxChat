@@ -84,12 +84,17 @@ async def human(request):
 
         preset_id = params.get('preset')   # [NYX-FEAT v1.4.0] persona/voice preset
         if isinstance(preset_id, str) and preset_id.strip():
-            from llm import resolve_preset
+            from llm import get_preset
             datainfo['preset'] = preset_id.strip()
+            pcfg = get_preset(datainfo['preset'])
             if 'tts' not in datainfo:
-                _, preset_voice = resolve_preset(datainfo['preset'])
-                if preset_voice:
-                    datainfo['tts'] = {'ref_file': preset_voice}
+                tts_info = {}
+                if pcfg.get('voice'):
+                    tts_info['ref_file'] = pcfg['voice']
+                if pcfg.get('speed') is not None:   # [NYX-FEAT v1.5.0] per-preset speed
+                    tts_info['speed'] = pcfg['speed']
+                if tts_info:
+                    datainfo['tts'] = tts_info
 
         if params['type'] == 'echo':
             avatar_session.put_msg_txt(params['text'], datainfo)
@@ -297,8 +302,18 @@ async def get_presets(request):
     """[NYX-FEAT v1.4.0] GET /api/presets - persona/voice presets from presets.yaml."""
     from llm import load_presets
     presets = [
-        {"id": pid, "label": cfg["label"], "voice": cfg.get("voice", "")}
+        {"id": pid, "label": cfg["label"], "voice": cfg.get("voice", ""), "speed": cfg.get("speed", 1.0)}
         for pid, cfg in load_presets().items()
+    ]
+    return json_ok(data={"presets": presets})
+
+
+async def reload_presets(request):
+    """[NYX-FEAT v1.5.0] POST /api/presets/reload - hot-reload presets.yaml without restart."""
+    from llm import load_presets
+    presets = [
+        {"id": pid, "label": cfg["label"], "voice": cfg.get("voice", ""), "speed": cfg.get("speed", 1.0)}
+        for pid, cfg in load_presets(force_reload=True).items()
     ]
     return json_ok(data={"presets": presets})
 
@@ -357,6 +372,7 @@ def setup_routes(app):
     app.router.add_get("/", index)
     app.router.add_get("/version", get_version)   # [NYXCHAT] release badge source
     app.router.add_get("/api/presets", get_presets)   # [NYX-FEAT v1.4.0]
+    app.router.add_post("/api/presets/reload", reload_presets)   # [NYX-FEAT v1.5.0]
     app.router.add_get("/api/records", list_records)
     app.router.add_delete("/api/records/{sessionid}", delete_record)
     app.router.add_post("/human", human)

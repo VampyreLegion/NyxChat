@@ -19,12 +19,16 @@ class KokoroTTS(BaseTTS):
         url = getattr(self.opt, "KOKORO_URL", None) or "http://127.0.0.1:8880/v1/audio/speech"
         voice = (tts_cfg.get("ref_file")
                  or getattr(self.opt, "REF_FILE", None) or "bf_isabella")
+        try:   # [NYX-FEAT v1.5.0] per-preset speaking speed (verified live: byte size scales 1/speed)
+            speed = max(0.5, min(2.0, float(tts_cfg.get("speed", 1.0))))
+        except (TypeError, ValueError):
+            speed = 1.0
         t = time.time()
         try:
             r = requests.post(
                 url,
                 json={"model": "kokoro", "voice": voice, "input": text,
-                      "response_format": "wav"},
+                      "response_format": "wav", "speed": speed},
                 timeout=120,
             )
             r.raise_for_status()

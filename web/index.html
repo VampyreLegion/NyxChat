@@ -98,6 +98,15 @@
         .rec-row { display: flex; align-items: center; gap: 8px; padding: 5px 0; border-bottom: 1px solid rgba(0,0,0,.06); font-size: .82rem; }
         .rec-row:last-child { border-bottom: none; }
         .rec-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        /* [NYX-FEAT v1.5.0] kiosk / theater view */
+        body.kiosk-mode nav,
+        body.kiosk-mode #quickLinksRow,
+        body.kiosk-mode #rightCol,
+        body.kiosk-mode #connControls { display: none !important; }
+        body.kiosk-mode #mainContainer { max-width: 100%; margin-top: 8px !important; padding: 0 12px; }
+        body.kiosk-mode #leftCol { width: 100%; flex: 0 0 100%; max-width: 100%; }
+        body.kiosk-mode #video { max-height: 70vh; width: 100%; object-fit: contain; background: #000; }
+        body.kiosk-mode .subtitle-list { height: 150px; }
     </style>
 </head>
 <body>
@@ -113,9 +122,9 @@
     </div>
 </nav>
 
-<div class="container mt-4">
+<div class="container mt-4" id="mainContainer">
     <!-- Quick Links -->
-    <div class="row g-3 mb-2">
+    <div class="row g-3 mb-2" id="quickLinksRow">
         <div class="col-md-3">
             <a href="/avatars-en.html" class="quick-link" target="_blank">
                 <div class="glass-card p-3 text-center">
@@ -156,12 +165,12 @@
 
     <div class="row">
         <!-- Left Column: Connection + Video -->
-        <div class="col-lg-7">
+        <div class="col-lg-7" id="leftCol">
             <!-- 1. WebRTC Connection -->
             <div class="glass-card">
                 <div class="card-header"><i class="bi bi-broadcast"></i> WebRTC Connection</div>
                 <div class="card-body">
-                    <div class="row g-2 align-items-end mb-3">
+                    <div class="row g-2 align-items-end mb-3" id="connControls">
                         <div class="col-md-4">
                             <label class="form-label">Avatar ID</label>
                             <input type="text" class="form-control form-control-sm" id="offerAvatar" placeholder="wav2lip256_avatar1">
@@ -192,7 +201,7 @@
 
             <!-- Subtitles (DataChannel) -->
             <div class="glass-card">
-                <div class="card-header d-flex align-items-center"><i class="bi bi-subtitles me-1"></i> Subtitles (DataChannel)<span class="thinking-badge" id="thinkingBadge"><span class="thinking-dot"></span>Thinking…</span></div>
+                <div class="card-header d-flex align-items-center gap-1"><i class="bi bi-subtitles me-1"></i> Subtitles (DataChannel)<span class="thinking-badge" id="thinkingBadge"><span class="thinking-dot"></span>Thinking…</span><button class="btn-outline-custom btn-sm ms-2 py-0 px-2" onclick="copyTranscript()" title="Copy transcript"><i class="bi bi-clipboard"></i></button><button class="btn-outline-custom btn-sm py-0 px-2" onclick="downloadTranscript()" title="Download transcript (.txt)"><i class="bi bi-download"></i></button><button class="btn-outline-custom btn-sm py-0 px-2" id="btnKiosk" onclick="toggleKiosk()" title="Theater / kiosk view (Esc exits)"><i class="bi bi-arrows-fullscreen"></i></button></div>
                 <div class="card-body">
                     <div class="subtitle-list" id="subtitleContainer">
                         <div class="subtitle-empty">Subtitles will appear here after connecting...</div>
@@ -202,7 +211,7 @@
         </div>
 
         <!-- Right Column: Drivers + Actions -->
-        <div class="col-lg-5">
+        <div class="col-lg-5" id="rightCol">
             <!-- 2. Text Driver -->
             <div class="glass-card">
                 <div class="card-header"><i class="bi bi-chat-text-fill"></i> Text Driver (POST /human)</div>
@@ -210,7 +219,7 @@
                     <div class="mb-2">
                         <label class="form-label d-flex justify-content-between align-items-center">
                             <span>Text <span class="param-hint">(Enter sends · Shift+Enter newline)</span></span>
-                            <select class="form-select form-select-sm" style="width:auto;" id="chatPreset" title="Persona &amp; voice preset"></select>
+                            <span class="d-inline-flex align-items-center gap-1"><select class="form-select form-select-sm" style="width:auto;" id="chatPreset" title="Persona &amp; voice preset"></select><button type="button" class="btn-outline-custom btn-sm py-0 px-2" onclick="reloadPresets()" title="Reload presets.yaml"><i class="bi bi-arrow-clockwise"></i></button></span>
                         </label>
                         <textarea class="form-control form-control-sm" id="txtMessage" rows="2" placeholder="Type a message or click the mic...">Hello, welcome to NyxChat</textarea>
                     </div>
@@ -694,16 +703,7 @@ function loadPresets() {
     const sel = document.getElementById('chatPreset');
     if (!sel) return;
     fetch('/api/presets').then(r => r.json()).then(d => {
-        const presets = (d.data && d.data.presets) || [];
-        sel.textContent = '';
-        presets.forEach(p => {
-            const opt = document.createElement('option');
-            opt.value = p.id;
-            opt.textContent = p.label;
-            sel.appendChild(opt);
-        });
-        const saved = localStorage.getItem('nyx_preset');
-        if (saved && presets.some(p => p.id === saved)) sel.value = saved;
+        applyPresets((d.data && d.data.presets) || []);
     }).catch(() => {});
     sel.addEventListener('change', () => localStorage.setItem('nyx_preset', sel.value));
 }
@@ -747,6 +747,93 @@ function loadRecords() {
 
 document.getElementById('advancedPanel')?.addEventListener('toggle', (e) => {
     if (e.target.open) loadRecords();
+});
+function reloadPresets() {   // [NYX-FEAT v1.5.0] hot-reload presets.yaml server-side, refresh dropdown
+    fetch('/api/presets/reload', { method: 'POST' })
+        .then(r => r.json())
+        .then(d => applyPresets((d.data && d.data.presets) || []))
+        .catch(() => {});
+}
+
+function applyPresets(presets) {
+    const sel = document.getElementById('chatPreset');
+    if (!sel) return;
+    const prev = sel.value || localStorage.getItem('nyx_preset') || '';
+    sel.textContent = '';
+    presets.forEach(p => {
+        const opt = document.createElement('option');
+        opt.value = p.id;
+        opt.textContent = p.label;
+        sel.appendChild(opt);
+    });
+    if (prev && presets.some(p => p.id === prev)) sel.value = prev;
+}
+
+function getTranscriptText() {   // [NYX-FEAT v1.5.0] transcript copy/download
+    const rows = Array.from(document.querySelectorAll('#subtitleContainer .subtitle-item'));
+    return rows.map(el => (el.classList.contains('user') ? 'You: ' : 'Nyx: ') + el.textContent).join('\n');
+}
+
+function copyTranscript() {
+    const text = getTranscriptText();
+    if (!text) return;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).catch(() => {});
+    }
+}
+
+function downloadTranscript() {
+    const text = getTranscriptText();
+    if (!text) return;
+    const blob = new Blob([text + '\n'], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'nyxchat-' + (sessionid || 'transcript') + '.txt';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+}
+
+function toggleKiosk(forceState) {   // [NYX-FEAT v1.5.0] theater view
+    const next = typeof forceState === 'boolean'
+        ? forceState
+        : !document.body.classList.contains('kiosk-mode');
+    document.body.classList.toggle('kiosk-mode', next);
+    const btn = document.getElementById('btnKiosk');
+    if (btn) btn.innerHTML = next ? '<i class="bi bi-fullscreen-exit"></i>' : '<i class="bi bi-arrows-fullscreen"></i>';
+}
+
+// --- [NYX-FEAT v1.5.0] hotkeys: Esc interrupts (or exits kiosk); hold Space = push-to-talk ---
+let spacePttHeld = false;
+document.addEventListener('keydown', (e) => {
+    const tag = (e.target && e.target.tagName) || '';
+    const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable);
+    if (e.key === 'Escape') {
+        if (document.body.classList.contains('kiosk-mode')) {
+            toggleKiosk(false);
+        } else if (sessionid) {
+            interrupt();
+        }
+        return;
+    }
+    if (e.code === 'Space' && !typing && tag !== 'BUTTON' && tag !== 'A' && !e.repeat && sessionid) {
+        e.preventDefault();
+        if (!micActive) {
+            spacePttHeld = true;
+            toggleMic();
+        }
+    }
+});
+document.addEventListener('keyup', (e) => {
+    if (e.code === 'Space' && spacePttHeld) {
+        spacePttHeld = false;
+        // Stop recognition cleanly so the final transcript still fires in onresult.
+        if (micRec && micActive) {
+            try { micRec.stop(); } catch (err) {}
+        }
+    }
 });
 loadPresets();
 </script>

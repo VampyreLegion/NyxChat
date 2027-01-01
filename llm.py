@@ -43,8 +43,18 @@ PRESETS_PATH = os.getenv(
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "presets.yaml"),
 )
 _DEFAULT_PRESETS = {
-    "warm": {"label": "Warm (Default)", "prompt": SYSTEM_PROMPT, "voice": ""},
+    "warm": {"label": "Warm (Default)", "prompt": SYSTEM_PROMPT, "voice": "", "speed": 1.0},
 }
+
+
+def _clamp_speed(value, default: float = 1.0) -> float:   # [NYX-FEAT v1.5.0] Kokoro speed, sane bounds
+    try:
+        s = float(value)
+    except (TypeError, ValueError):
+        return default
+    return max(0.5, min(2.0, s))
+
+
 _PRESETS_CACHE = None
 
 
@@ -68,6 +78,7 @@ def load_presets(force_reload: bool = False) -> dict:
                         "label": str(cfg.get("label") or pid),
                         "prompt": str(cfg["prompt"]).strip(),
                         "voice": str(cfg.get("voice") or "").strip(),
+                        "speed": _clamp_speed(cfg.get("speed", 1.0)),   # [NYX-FEAT v1.5.0]
                     }
     except Exception as e:
         logger.warning(f"presets.yaml load failed, using default prompt: {e}")
@@ -75,10 +86,15 @@ def load_presets(force_reload: bool = False) -> dict:
     return _PRESETS_CACHE
 
 
+def get_preset(preset_id) -> dict:   # [NYX-FEAT v1.5.0] full dict incl. speed
+    """Return full preset dict {label, prompt, voice, speed} for a preset id (or default)."""
+    presets = load_presets()
+    return presets.get(preset_id or "") or presets.get("warm") or next(iter(presets.values()))
+
+
 def resolve_preset(preset_id):
     """Return (system_prompt, voice) for a preset id (or default)."""
-    presets = load_presets()
-    cfg = presets.get(preset_id or "") or presets.get("warm") or next(iter(presets.values()))
+    cfg = get_preset(preset_id)
     return cfg["prompt"], cfg.get("voice", "")
 
 _LLM_CLIENT_CACHE = {}
