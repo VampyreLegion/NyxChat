@@ -125,7 +125,7 @@ class EyeBrain:
         # [NYX-EYES v1.7.0] amplitude up ~40% per Legion: more alive feel
         if now >= self._next_saccade_t:
             ang = random.uniform(0, 2 * math.pi)
-            r = abs(random.gauss(0, 0.22))
+            r = abs(random.gauss(0, 0.30))
             self._gaze_target = np.array(
                 [math.cos(ang) * r, math.sin(ang) * r * 0.7], np.float32)
             self._next_saccade_t = now + random.uniform(0.3, 1.5)
@@ -367,12 +367,10 @@ class MuseEyeRenderer:
         return img
 
     def _gaze(self, img, lm, gaze, mag):
-        # [NYX-EYES v1.7.0] amp up ~40% (Legion: more movement). Each iris is
-        # driven to (its own eye centre + shared gaze offset): the per-eye
-        # iris-minus-centre baseline is measured at bake time and cancelled,
-        # so a source-frame drift (one eye resting outward) no longer survives —
-        # both eyes move CONJUGATELY, same direction, same magnitude.
-        amp = min(mag, 0.8) * 0.22 * lm["span"]
+        # [NYX-EYES v1.7.1] amp was double-damped (gaze mag ~0.2 multiplied a
+        # second time) giving ~1 px — Legion: "a little more". Now a gaze of
+        # ~0.35 (a normal saccade) reaches full deflection 0.22*span.
+        amp = min(mag / 0.35, 1.0) * 0.22 * lm["span"]
         ux = float(gaze[0]) / max(mag, 1e-6)
         uy = float(gaze[1]) / max(mag, 1e-6) * 0.6
         for grp, ic_key, ec_key in (("il", "il_c", "el_c"), ("ir", "ir_c", "er_c")):
@@ -492,9 +490,12 @@ class VisionService:
         raise RuntimeError("no webcam available for vision")
 
     def _store(self, jpeg: bytes):
+        first = self._jpeg is None
         with self._lock:
             self._jpeg = jpeg
             self._t = time.time()
+        if first:
+            logger.info("[nyx-vision] first room frame cached (%d KB)", len(jpeg) // 1024)
 
     def _loop(self):
         if self._mode == "booth":
