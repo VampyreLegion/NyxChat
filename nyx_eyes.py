@@ -436,12 +436,17 @@ class DittoEyeController:
 #  [NYX-VISION v1.7.0] room feed for the AGI brain
 # ---------------------------------------------------------------------------
 class VisionService:
-    """Holds a webcam open and the most recent JPEG so chat requests can attach
-    'what the room looks like right now' to the vision-LLM call. Legion flips
-    it per session (Vision On/Off button); grabbing at ~2 fps keeps the frame
-    fresh (<1 s old) without costing meaningful CPU/GPU when nobody asks."""
+    """[NYX-VISION v1.7.0] Room feed for the AGI brain.
 
-    GRAB_S = 0.5
+    The Logitech C615 on this box allows only ONE opener on /dev/video0, and
+    the photo-booth service (port 8788) already owns a shared CameraManager
+    with an MJPEG fan-out. So: prefer consuming that stream over HTTP (zero
+    camera contention, booth reaper handles lifecycle); fall back to opening
+    the device directly (MJPEG, verified reads) only when the booth is down.
+    Keeps the latest complete JPEG so chat requests attach a frame <1 s old."""
+
+    BOOTH_URL = "http://127.0.0.1:8788/api/stream/0"
+    BOOTH_PROBE_S = 2.0
     MAX_AGE_S = 15.0
 
     def __init__(self, width: int = 1280, height: int = 720):
@@ -449,58 +454,112 @@ class VisionService:
         self._lock = threading.Lock()
         self._jpeg: Optional[bytes] = None
         self._t = 0.0
-        cap = None
-        dev_used = None
-        # /dev/video1 preferred: /dev/video0 usually streams eye tracking.
-        for dev in (1, 0):
-            c = cv2.VideoCapture(dev)
-            if c.isOpened():
-                cap, dev_used = c, dev
-                break
-            c.release()
-        if cap is None:
-            raise RuntimeError("no webcam available for vision")
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
-        self._cap = cap
-        self._dev = dev_used
+        self._cap = None
+        self._mode = "booth" if self._booth_alive() else "direct"
+        if self._mode == "direct":
+            self._cap = self._open_direct(width, height)   # raises if no real camera
         self._thread = threading.Thread(target=self._loop, daemon=True,
                                         name="nyx-vision")
         self._thread.start()
-        logger.info("[nyx-vision] room feed ON (device %d, %dx%d)", dev_used, width, height)
+        logger.info("[nyx-vision] room feed ON (source: %s)", self._mode)
+
+    @staticmethod
+    def _booth_alive() -> bool:
+        try:
+            import urllib.request
+            with urllib.request.urlopen(
+                    VisionService.BOOTH_URL.replace("/api/stream/0", "/api/cameras"),
+                    timeout=VisionService.BOOTH_PROBE_S) as r:
+                return r.status == 200
+        except Exception:
+            return False
+
+    def _open_direct(self, width, height):
+        # video0 FIRST (capture node). video1 is the C615 metadata node:
+        # isOpened() succeeds but reads never return — never trust it first.
+        for dev in (0, 1):
+            cap = cv2.VideoCapture(dev)
+            if not cap.isOpened():
+                cap.release()
+                continue
+            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+            ok = any(cap.read()[0] for _ in range(3))     # verify real frames
+            if ok:
+                return cap
+            cap.release()
+        raise RuntimeError("no webcam available for vision")
+
+    def _store(self, jpeg: bytes):
+        with self._lock:
+            self._jpeg = jpeg
+            self._t = time.time()
 
     def _loop(self):
-        import time as _t
+        if self._mode == "booth":
+            self._loop_http()
+        else:
+            self._loop_direct()
+
+    def _loop_http(self):
+        import urllib.request
+        while not self._stop.is_set():
+            try:
+                req = urllib.request.Request(
+                    self.BOOTH_URL, headers={"X-NyxChat-Vision": "1"})
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    buf = b""
+                    while not self._stop.is_set():
+                        chunk = resp.read(65536)
+                        if not chunk:
+                            break
+                        buf += chunk
+                        # extract complete JPEG parts (MJPEG multipart)
+                        while True:
+                            s = buf.find(b"\xff\xd8")
+                            if s < 0:
+                                break
+                            e = buf.find(b"\xff\xd9", s)
+                            if e < 0:
+                                break
+                            self._store(buf[s:e + 2])
+                            buf = buf[e + 2:]
+                            if len(buf) > 4 << 20:
+                                buf = b""
+            except Exception as e:
+                logger.debug("[nyx-vision] booth stream dropped (%s) — retrying", e)
+                self._stop.wait(2.0)
+
+    def _loop_direct(self):
         while not self._stop.is_set():
             try:
                 ok, frame = self._cap.read()
                 if ok:
-                    ok2, buf = cv2.imencode(".jpg", frame,
-                                            [int(cv2.IMWRITE_JPEG_QUALITY), 82])
+                    ok2, b = cv2.imencode(".jpg", frame,
+                                          [int(cv2.IMWRITE_JPEG_QUALITY), 82])
                     if ok2:
-                        with self._lock:
-                            self._jpeg = buf.tobytes()
-                            self._t = _t.time()
+                        self._store(b.tobytes())
             except Exception as e:
                 logger.debug("[nyx-vision] grab skipped: %s", e)
-            self._stop.wait(self.GRAB_S)
+            self._stop.wait(0.5)
 
     def jpeg_b64(self) -> Optional[str]:
         """Most recent room frame as base64 JPEG, or None if stale/absent."""
         import base64 as _b64
-        import time as _t
         with self._lock:
-            if self._jpeg is None or (_t.time() - self._t) > self.MAX_AGE_S:
+            if self._jpeg is None or (time.time() - self._t) > self.MAX_AGE_S:
                 return None
             return _b64.b64encode(self._jpeg).decode("ascii")
 
     def close(self):
         self._stop.set()
         if self._thread:
-            self._thread.join(timeout=3)
+            self._thread.join(timeout=4)
             self._thread = None
-        try:
-            self._cap.release()
-        except Exception:
-            pass
+        if self._cap is not None:
+            try:
+                self._cap.release()
+            except Exception:
+                pass
         logger.info("[nyx-vision] room feed OFF")
