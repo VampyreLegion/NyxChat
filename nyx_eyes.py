@@ -88,6 +88,8 @@ def _iter_mjpeg(url, stop):
                         buf = buf[e + 2:]
         except Exception as e:
             logger.debug("[nyx-vision] mjpeg stream %s dropped (%s) — retrying", url, e)
+            yield None   # [NYX-VISION r15] tell consumers the stream dropped;
+                         # it may be gone for good and they must be able to notice
             stop.wait(2.0)
 
 
@@ -291,6 +293,8 @@ class EyeBrain:
         try:
             if self._cam_src == "booth":
                 for jpeg in _iter_mjpeg(VisionService.BOOTH_URL, self._cam_stop):
+                    if jpeg is None:      # [NYX-VISION r15] drop notice, not a frame
+                        continue
                     try:
                         frame = cv2.imdecode(np.frombuffer(jpeg, np.uint8),
                                              cv2.IMREAD_COLOR)
@@ -585,20 +589,28 @@ class VisionService:
 
     def _loop_http(self):
         for jpeg in _iter_mjpeg(self.BOOTH_URL, self._stop):
-            self._store(jpeg)
             if self._stop.is_set():
                 return
-        # stream generator exited via stop
-        if not self._stop.is_set() and time.time() - self._t > 30:
-            # booth long-dead: demote to a direct camera if one is free
-            try:
-                self._cap = self._open_direct(self._w, self._h)
-                self._mode = "direct"
-                logger.info("[nyx-vision] booth lost — demoted to direct camera")
-            except Exception:
-                self._stop.wait(5.0)
+            if jpeg is None:
+                # [NYX-VISION r15] stream drop notice: _iter_mjpeg retries
+                # forever, so the demotion decision lives HERE — if no fresh
+                # frame for 30 s, take the camera directly while the booth
+                # stays down.
+                if time.time() - self._t > 30:
+                    try:
+                        self._cap = self._open_direct(self._w, self._h)
+                        self._mode = "direct"
+                        logger.info("[nyx-vision] booth lost — demoted to direct camera")
+                        return
+                    except Exception:
+                        pass      # no free camera either — keep waiting on the booth
+                continue
+            self._store(jpeg)
 
     def _loop_direct(self):
+        # [NYX-VISION r15] booth re-probe on its OWN clock: self._t is a frame
+        # freshness stamp updated by _store(), so gating on it never fired.
+        last_probe = 0.0
         while not self._stop.is_set():
             try:
                 ok, frame = self._cap.read()
@@ -609,17 +621,20 @@ class VisionService:
                         self._store(b.tobytes())
             except Exception as e:
                 logger.debug("[nyx-vision] grab skipped: %s", e)
-            # [NYX-VISION r14] hop back onto the shared feed when the booth
-            # comes up, so we stop hogging the single-opener C615.
-            if time.time() - self._t > 5 and self._booth_alive():
-                logger.info("[nyx-vision] booth is back — switching to shared feed")
-                try:
-                    self._cap.release()
-                except Exception:
-                    pass
-                self._cap = None
-                self._mode = "booth"
-                return
+            # hop back onto the shared feed when the booth comes up, so we
+            # stop hogging the single-opener C615.
+            now = time.time()
+            if now - last_probe > 10.0:
+                last_probe = now
+                if self._booth_alive():
+                    logger.info("[nyx-vision] booth is back — switching to shared feed")
+                    try:
+                        self._cap.release()
+                    except Exception:
+                        pass
+                    self._cap = None
+                    self._mode = "booth"
+                    return
             self._stop.wait(0.5)
 
     def jpeg_b64(self) -> Optional[str]:

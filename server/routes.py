@@ -176,7 +176,9 @@ async def set_eyes(request):
         avatar_session = get_session(request, sessionid)
         if avatar_session is None:
             return json_error("session not found")
-        current = avatar_session.set_eye_mode(mode)
+        # [NYX-EYES r15] EyeBrain init probes the booth (2 s), may open/read the
+        # camera and loads the MediaPipe model — keep the event loop free.
+        current = await asyncio.to_thread(avatar_session.set_eye_mode, mode)
         return json_ok(data={"mode": current})
     except ValueError as e:
         return json_error(str(e))
