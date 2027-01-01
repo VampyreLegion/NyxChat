@@ -101,9 +101,13 @@ class SessionManager:
             logger.info(f"Removing session {sessionid}")
             avatar_session = self.sessions.pop(sessionid, None)
             try:
-                if avatar_session is not None and getattr(avatar_session, 'quit_event', None) is not None:
-                    avatar_session.flush_talk()
-                    avatar_session.quit_event.set()
+                if avatar_session is not None:
+                    if hasattr(avatar_session, 'close_eyes'):
+                        import threading
+                        threading.Thread(target=avatar_session.close_eyes, daemon=True).start()
+                    if getattr(avatar_session, 'quit_event', None) is not None:
+                        avatar_session.flush_talk()
+                        avatar_session.quit_event.set()
             except Exception:
                 logger.exception(f"session {sessionid} cleanup error")
 

@@ -239,6 +239,7 @@
                             <button type="button" class="btn-outline-custom btn-sm eye-mode" data-eye="camera">Follow Me</button>
                         </div>
                     </div>
+                    <div class="mb-2">
                         <label class="form-label d-flex justify-content-between align-items-center">
                             <span>Text <span class="param-hint">(Enter sends · Shift+Enter newline)</span></span>
                             <span class="d-inline-flex align-items-center gap-1"><select class="form-select form-select-sm" style="width:auto;" id="chatPreset" title="Persona &amp; voice preset"></select><button type="button" class="btn-outline-custom btn-sm py-0 px-2" onclick="reloadPresets()" title="Reload presets.yaml"><i class="bi bi-arrow-clockwise"></i></button></span>
@@ -313,7 +314,7 @@
 <script>
 // [NYX-FEAT] nyxchat-ctl lives on its own port — resolve immediately, don't wait on /version (r7 polish)
 const ctlCard = document.getElementById('ctlCard');
-if (ctlCard) ctlCard.href = /^[0-9.]+$/.test(location.hostname)
+if (ctlCard) ctlCard.href = (location.hostname === 'localhost' || /^[0-9.:\[\]]+$/.test(location.hostname))
         ? location.protocol + '//' + location.hostname + ':8014/'
         : 'https://ctl.nyxstudios.net/';   // [NYX-FEAT v1.5.2] host-aware
 // [NYXCHAT] release badge — same truth the startup banner and GitHub tag carry
@@ -331,6 +332,7 @@ let dc = null;
 const _query = new URLSearchParams(location.search);
 if (_query.get('avatar')) {
     document.getElementById('offerAvatar').value = _query.get('avatar');
+    loadFraming(_query.get('avatar'));   // [NYX-FRAMING r12] prefill path skips the change listener
 }
 
 function updateStatus(connected) {
@@ -347,6 +349,11 @@ function updateStatus(connected) {
 function setSessionId(sid) {
     sessionid = sid;
     document.getElementById('sessionIdDisplay').textContent = 'SID: ' + (sid || '-');
+    // [NYX-EYES r12] eye mode is server-side per-session: re-apply saved choice on every connect
+    if (sid) {
+        const saved = localStorage.getItem('nyx_eye_mode');
+        if (saved && saved !== 'off') setTimeout(() => setEyeMode(saved), 300);
+    }
 }
 
 function showError(msg) {
@@ -859,6 +866,22 @@ document.addEventListener('keyup', (e) => {
         }
     }
 });
+function showToast(message, type) {
+    let box = document.getElementById('nyxToastBox');
+    if (!box) {
+        box = document.createElement('div');
+        box.id = 'nyxToastBox';
+        box.style.cssText = 'position:fixed;bottom:16px;right:16px;z-index:2000;display:flex;flex-direction:column;gap:8px;max-width:340px;';
+        document.body.appendChild(box);
+    }
+    const el = document.createElement('div');
+    const bg = type === 'danger' ? '#dc2626' : type === 'warning' ? '#d97706' : '#0f766e';
+    el.style.cssText = `background:${bg};color:#fff;padding:8px 12px;border-radius:8px;font-size:.85rem;box-shadow:0 4px 12px rgba(0,0,0,.25);`;
+    el.textContent = String(message ?? '');
+    box.appendChild(el);
+    setTimeout(() => el.remove(), 3500);
+}
+
 // --- [NYX-FRAMING v1.6.1] Full Face | Portrait (Nuance bust) display modes ---
 let _framing = null, _framingAv = null;
 async function loadFraming(avId) {

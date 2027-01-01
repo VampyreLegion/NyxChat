@@ -113,7 +113,10 @@ def main():
     ap.add_argument("--preview", action="store_true",
                     help="write /tmp/framing_preview_<id>.png of the effective crop")
     args = ap.parse_args()
-    d = os.path.join(REPO, "data", "avatars", args.avatar_id)
+    sys.path.insert(0, REPO)
+    from utils.safety import validate_safe_id
+    avatar_id = validate_safe_id(args.avatar_id, "avatar_id")
+    d = os.path.join(REPO, "data", "avatars", avatar_id)
     ff = first_frame(d)
     if ff is None:
         sys.exit(f"no source frames found under {d}")
@@ -130,10 +133,8 @@ def main():
         h, w = img.shape[:2]
         k = fr["k"]
         win_w, win_h = w / k, (w / k) / A
-        t = fr["y_pct"] / 100.0 * h
-        cx = (fr["x_pct"] / 100.0) + 0.5
-        x = int(cx * w - win_w / 2)
-        y = int(t)
+        x = int(fr["x_pct"] / 100.0 * w)
+        y = int(fr["y_pct"] / 100.0 * h)
         prev = img[y:y + int(win_h), max(0, x):max(0, x) + int(win_w)]
         p = f"/tmp/framing_preview_{args.avatar_id}.png"
         cv2.imwrite(p, prev)

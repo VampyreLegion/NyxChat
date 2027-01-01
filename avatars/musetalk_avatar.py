@@ -172,14 +172,14 @@ class MuseReal(BaseAvatar):
                 if getattr(self, "eye_renderer", None) is None:
                     from nyx_eyes import MuseEyeRenderer
                     self.eye_renderer = MuseEyeRenderer(self.frame_list_cycle, brain)
+                before = None if getattr(self, "_eye_probe", False) else combine_frame.copy()
                 combine_frame = self.eye_renderer.render(combine_frame, idx)
             except Exception as e:
                 logger.debug(f"[nyx-eyes] muse render skipped: {e}")
             else:
-                if not getattr(self, "_eye_probe", False):
+                if before is not None:
                     self._eye_probe = True
                     logger.info("[nyx-eyes] muse hook fired: idx=%d altered=%s",
-                                idx, not np.array_equal(combine_frame, get_image_blending(
-                                    ori_frame, res_frame, bbox, mask, mask_crop_box)))
+                                idx, not np.array_equal(combine_frame, before))
         return combine_frame
             

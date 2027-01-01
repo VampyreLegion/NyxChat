@@ -218,6 +218,21 @@ class BaseAvatar:
         brain = getattr(self, "eye_brain", None)
         return brain.mode if brain is not None else "off"
 
+    def close_eyes(self):
+        ctrl = getattr(self, "eye_ctrl", None)
+        if ctrl is not None:
+            try:
+                ctrl.close()
+            except Exception:
+                logger.debug("eye_ctrl close failed", exc_info=True)
+            self.eye_ctrl = None
+        brain = getattr(self, "eye_brain", None)
+        if brain is not None:
+            try:
+                brain.close()
+            except Exception:
+                logger.debug("eye_brain close failed", exc_info=True)
+
     def flush_talk(self):
         self.interrupt_gen += 1   # [NYX-HARD r4] invalidate any in-flight LLM stream
         if hasattr(self, 'tts') and hasattr(self.tts, 'flush_talk'):
@@ -486,6 +501,18 @@ class BaseAvatar:
                     _last_silent_frame = combine_frame.copy()
                 else:
                     combine_frame = target_frame.copy()       # same reason
+                # [NYX-EYES r12] silent frames come straight from frame_list_cycle
+                # and skip paste_back_frame — paint eyes here too, else she freezes
+                # into a fixed stare whenever she isn't talking.
+                _eb = getattr(self, "eye_brain", None)
+                if _eb is not None and _eb.mode != "off" and hasattr(self, "frame_list_cycle"):
+                    try:
+                        if getattr(self, "eye_renderer", None) is None:
+                            from nyx_eyes import MuseEyeRenderer
+                            self.eye_renderer = MuseEyeRenderer(self.frame_list_cycle, _eb)
+                        combine_frame = self.eye_renderer.render(combine_frame, idx)
+                    except Exception as e:
+                        logger.debug(f"[nyx-eyes] silent render skipped: {e}")
             else:
                 self.speaking = True
                 try:

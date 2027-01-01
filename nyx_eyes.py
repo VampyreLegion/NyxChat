@@ -149,10 +149,9 @@ class EyeBrain:
     # ---- camera ------------------------------------------------------------
     def _start_camera(self):
         try:
-            import glob as _glob
             from mediapipe.tasks import python as mtp
             from mediapipe.tasks.python import vision as mptv
-            cands = (_glob.glob(os.path.expanduser(
+            cands = (glob.glob(os.path.expanduser(
                 "~/legionprojects/*/checkpoints/**/face_landmarker.task"), recursive=True)
                 + glob.glob("/usr/share/mediapipe/face_landmarker.task"))
             if not cands:
@@ -166,6 +165,10 @@ class EyeBrain:
             cap = cv2.VideoCapture(0)
             if not cap.isOpened():
                 logger.warning("[nyx-eyes] webcam not available — staying in procedural behaviour")
+                try:
+                    self._mp_face.close()
+                except Exception:
+                    pass
                 self._mp_face = None
                 return
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, 320)
@@ -178,6 +181,11 @@ class EyeBrain:
             logger.info("[nyx-eyes] camera gaze-tracking ON")
         except Exception as e:
             logger.warning(f"[nyx-eyes] camera init failed ({e}) — procedural fallback")
+            if self._mp_face is not None:
+                try:
+                    self._mp_face.close()
+                except Exception:
+                    pass
             self._camera = None
             self._mp_face = None
 
@@ -204,25 +212,30 @@ class EyeBrain:
         # centre geometry in normalised coords.
         NOSE, LE, RE = 1, 33, 263
         t0 = time.monotonic()
+        last_ts = -1
         while not self._cam_stop.is_set():
-            ok, frame = self._camera.read()
-            if not ok:
-                time.sleep(0.1)
-                continue
-            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
-            ts_ms = int((time.monotonic() - t0) * 1000)
-            res = self._mp_face.detect_for_video(mp_img, ts_ms)
-            if res.face_landmarks:
-                lm = res.face_landmarks[0]
-                ex = (lm[LE].x + lm[RE].x) / 2
-                ey = (lm[LE].y + lm[RE].y) / 2
-                yaw = (lm[NOSE].x - ex) * 4.0
-                pitch = (lm[NOSE].y - ey) * 5.0
-                with self.lock:
-                    self._viewer = np.array(
-                        [_clampf(yaw, -1, 1), _clampf(-pitch, -1, 1)], np.float32)
-                    self._last_face_t = time.time()
+            try:
+                ok, frame = self._camera.read()
+                if not ok:
+                    time.sleep(0.1)
+                    continue
+                rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+                ts_ms = max(last_ts + 1, int((time.monotonic() - t0) * 1000))
+                last_ts = ts_ms
+                res = self._mp_face.detect_for_video(mp_img, ts_ms)
+                if res.face_landmarks:
+                    lm = res.face_landmarks[0]
+                    ex = (lm[LE].x + lm[RE].x) / 2
+                    ey = (lm[LE].y + lm[RE].y) / 2
+                    yaw = (lm[NOSE].x - ex) * 4.0
+                    pitch = (lm[NOSE].y - ey) * 5.0
+                    with self.lock:
+                        self._viewer = np.array(
+                            [_clampf(yaw, -1, 1), _clampf(-pitch, -1, 1)], np.float32)
+                        self._last_face_t = time.time()
+            except Exception as e:
+                logger.debug("[nyx-eyes] camera loop step skipped: %s", e)
             time.sleep(0.05)
 
     def close(self):
@@ -301,8 +314,8 @@ class MuseEyeRenderer:
 
     @staticmethod
     def _shifted(a, b, s):
-        # b is lower lid, a is upper lid: shift lower lid UP toward upper by s
-        return b + (a - b) * s
+        # a is upper lid, b is lower lid: close upper lid DOWN toward lower as s: 0 -> 1
+        return a + (b - a) * s
 
     def _blink(self, img, lm, blink):
         for up, low in (("ul", "ll"), ("ur", "lr")):
