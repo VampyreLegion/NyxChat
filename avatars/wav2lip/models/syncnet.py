@@ -59,7 +59,7 @@ class SyncNet_color(nn.Module):
         audio_embedding = audio_embedding.view(audio_embedding.size(0), -1)#[4, 512]
         face_embedding = face_embedding.view(face_embedding.size(0), -1)   #[4, 512]
 
-        audio_embedding = F.normalize(audio_embedding, p=2, dim=1)         #按照宽度方向进行l2归一化  
+        audio_embedding = F.normalize(audio_embedding, p=2, dim=1)         # L2-normalise along width  
         face_embedding = F.normalize(face_embedding, p=2, dim=1)
 
 

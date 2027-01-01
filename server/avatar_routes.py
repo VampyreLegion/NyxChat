@@ -1,8 +1,8 @@
 ###############################################################################
-#  Avatar 相关 API 路由 —— 形象生成任务 与 形象管理（avatars）
+#  Avatar API routes — generation tasks and avatar management
 #
-#  生成任务：/api/avatar/task*（触发各模型的 genavatar 生成形象数据）。
-#  形象管理：SQLite 元数据 CRUD + 创建时触发生成任务 + 缩略图地址/图片服务。
+#  Generation tasks: /api/avatar/task* (runs each model’s genavatar).
+#  Avatar management: SQLite metadata CRUD + generation task on create + thumbnail serving.
 ###############################################################################
 
 import os
@@ -19,7 +19,7 @@ from utils.logger import logger
 from utils.safety import validate_safe_id, resolve_child_path
 
 
-# ─── 通用工具 ──────────────────────────────────────────────────────────────
+# ─── Common helpers ──────────────────────────────────────────────────────────────
 
 def json_ok(data=None):
     body = {"code": 0, "msg": "ok"}
@@ -48,10 +48,10 @@ def _avatars_root(request):
     return os.path.abspath(os.path.join(_data_path(request), 'avatars'))
 
 
-# ─── 形象生成任务 ──────────────────────────────────────────────────────────
+# ─── Avatar generation tasks ──────────────────────────────────────────────────────────
 
 async def save_uploaded_part(part, temp_dir):
-    """把 multipart 文件字段落盘到临时目录，返回文件路径"""
+    """Write a multipart file field to a temp dir; return the file path"""
     filename = os.path.basename(part.filename or 'upload')
     os.makedirs(temp_dir, exist_ok=True)
     path = os.path.join(temp_dir, f"{uuid.uuid4()}_{filename}")
@@ -66,8 +66,8 @@ async def save_uploaded_part(part, temp_dir):
 
 async def read_task_params(request):
     """
-    解析生成任务参数：支持 multipart 上传（video_file）或 JSON 请求体。
-    返回参数字典，上传的视频已落盘为路径。
+    Parse generation-task params: multipart upload (video_file) or JSON body.
+    Return the params dict with uploaded videos resolved to paths.
     """
     if request.content_type == 'multipart/form-data':
         reader = await request.multipart()
@@ -96,10 +96,10 @@ async def read_task_params(request):
 
 def build_task_spec(request, params):
     """
-    校验任务参数并构建 task_manager.add_task 所需的配置。
-    返回 {model_type, avatar_id, task_params, task_id, notify_url}；参数非法时抛 ValueError。
+    Validate task params and build the config for task_manager.add_task.
+    Return {model_type, avatar_id, task_params, task_id, notify_url}; raises ValueError on bad params.
     """
-    # multipart 表单里字段名可能是 model 或 model_type
+    # multipart field may be named model or model_type
     model_type = params.get('model') or params.get('model_type')
     avatar_id = params.get('avatar_id')
 
@@ -202,15 +202,15 @@ async def delete_avatar_task(request):
     return json_ok(data={"msg": msg})
 
 
-# ─── 形象管理 ──────────────────────────────────────────────────────────────
+# ─── Avatar management ──────────────────────────────────────────────────────────────
 
 def _sync_avatars_from_disk(request):
-    """把 data/avatars 下已存在但数据库没有记录的形象补登记为 completed。"""
+    """Register avatars present under data/avatars but missing from the DB as completed."""
     root = _avatars_root(request)
     if not os.path.isdir(root):
         return
     known = {a['avatar_id'] for a in admin_db.list_avatars()}
-    # 通过 /avatar.html 等入口发起、仍在生成中的任务，按真实状态登记
+    # tasks started via other entry points and still generating are registered with real status
     running = {}
     for t in task_manager.list_tasks():
         if t['status'] in ('pending', 'running'):
@@ -226,7 +226,7 @@ def _sync_avatars_from_disk(request):
 
 
 def _thumbnail_rel_path(avatar_dir):
-    """返回可用的缩略图相对路径：优先 thumbnail.jpg，回退首帧；都没有时返回 None。"""
+    """Return a usable thumbnail path: thumbnail.jpg first, else first frame; None if neither exists."""
     for rel in ('thumbnail.jpg', os.path.join('full_imgs', '00000000.png')):
         if os.path.isfile(os.path.join(avatar_dir, rel)):
             return rel
@@ -234,7 +234,7 @@ def _thumbnail_rel_path(avatar_dir):
 
 
 async def list_avatars(request):
-    """GET /api/avatar —— 返回全部形象元数据，thumbnail 为缩略图接口的完整地址。"""
+    """GET /api/avatar — return all avatar metadata; thumbnail is the full thumbnail endpoint URL."""
     try:
         #_sync_avatars_from_disk(request)
         avatars_root = _avatars_root(request)
@@ -259,8 +259,8 @@ async def list_avatars(request):
 
 async def create_avatar(request):
     """
-    POST /api/avatar —— 新增形象元数据，并触发形象生成任务（等价于内部调用 create_avatar_task）。
-    支持 multipart 上传视频（video_file 等）或 JSON；带视频时 status 置为 pending。
+    POST /api/avatar — insert avatar metadata and start a generation task (equivalent to calling create_avatar_task).
+    Accepts multipart video upload (video_file etc.) or JSON; with video, status starts pending.
     """
     try:
         params = await read_task_params(request)
@@ -275,7 +275,7 @@ async def create_avatar(request):
             spec = build_task_spec(request, params)
             model_type = spec['model_type']
 
-            # 先落库（pending），再由任务线程回写 running/completed/failed
+            # insert as pending first; the task thread writes running/completed/failed
             admin_db.upsert_avatar(
                 avatar_id,
                 name=params.get('name'),
@@ -304,7 +304,7 @@ async def create_avatar(request):
 
 
 async def update_avatar(request):
-    """PUT /api/avatar/{avatar_id} —— 仅更新名称与描述。"""
+    """PUT /api/avatar/{avatar_id} — update name and description only."""
     try:
         avatar_id = request.match_info.get('avatar_id')
         if not avatar_id:
@@ -323,7 +323,7 @@ async def update_avatar(request):
 
 
 async def delete_avatar(request):
-    """DELETE /api/avatar/{avatar_id} —— 删除元数据与 data/avatars/<id> 目录。"""
+    """DELETE /api/avatar/{avatar_id} — delete metadata and the data/avatars/<id> directory."""
     try:
         avatar_id = request.match_info.get('avatar_id')
         if not avatar_id:
@@ -332,7 +332,7 @@ async def delete_avatar(request):
         avatars_root = _avatars_root(request)
         avatar_dir = os.path.abspath(os.path.join(avatars_root, avatar_id))
 
-        # 安全检查：防止路径穿越（avatar_id='.' 命中 root 本身 — 必须拒绝）
+        # path-traversal guard (avatar_id='.' hits the root itself — must reject)
         if avatar_dir == avatars_root or not avatar_dir.startswith(avatars_root + os.sep):
             return json_error("Invalid avatar_id", code=400)
 
@@ -348,13 +348,13 @@ async def delete_avatar(request):
 
 
 async def get_avatar_thumbnail(request):
-    """GET /api/avatar/{avatar_id}/thumbnail —— 返回缩略图，回退首帧。"""
+    """GET /api/avatar/{avatar_id}/thumbnail — return thumbnail, falling back to the first frame."""
     try:
         avatar_id = request.match_info.get('avatar_id')
         avatars_root = _avatars_root(request)
         avatar_dir = os.path.abspath(os.path.join(avatars_root, avatar_id or ''))
 
-        # 安全检查：防止路径穿越（thumbnail 只允许 root 子目录）
+        # path-traversal guard: thumbnail may only live under a root subdir
         if avatar_dir == avatars_root or not avatar_dir.startswith(avatars_root + os.sep):
             return json_error("Invalid avatar_id", code=400)
 
@@ -371,16 +371,16 @@ async def get_avatar_thumbnail(request):
         return json_error(str(e))
 
 
-# ─── 路由注册 ──────────────────────────────────────────────────────────────
+# ─── Route registration ──────────────────────────────────────────────────────────────
 
 def setup_avatar_routes(app):
-    # 形象生成任务（字面路径先于 {avatar_id} 动态路径注册）
+    # avatar generation tasks (literal paths registered before the {avatar_id} route)
     app.router.add_post("/api/avatar/task", create_avatar_task)
     app.router.add_get("/api/avatar/task/{task_id}", get_avatar_task_status)
     app.router.add_delete("/api/avatar/task/{task_id}", delete_avatar_task)
     app.router.add_get("/api/avatar/tasks", list_avatar_tasks)
 
-    # 形象管理
+    # avatar management
     app.router.add_get("/api/avatar", list_avatars)
     app.router.add_post("/api/avatar", create_avatar)
     app.router.add_put("/api/avatar/{avatar_id}", update_avatar)

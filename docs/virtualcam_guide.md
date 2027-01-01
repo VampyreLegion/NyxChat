@@ -1,262 +1,262 @@
-# 虚拟摄像头功能完整指南
+# Virtual camera — complete guide
 
-## 快速开始
+## Quick start
 
-### 1. 启动服务
+### 1. start the service
 
 ```bash
 python app.py --transport virtualcam --model wav2lip --avatar_id wav2lip256_avatar1
 ```
 
-**OBS Studio**: 添加视频捕获设备 → OBS Virtual Camera
+**OBS Studio**: add a video capture device → OBS Virtual Camera
 
-需要下载并启动OBS Studio
+requires downloading and launching OBS Studio
 
-### 2. 打开控制页面
+### 2. open the control page
 
-浏览器访问：**http://localhost:8010/virtualcam.html**
+Open in a browser: **http://localhost:8010/virtualcam.html**
 
-### 3. 控制数字人
+### 3. Controlavatar
 
-- 输入文本，点击"发送文本"让数字人说话
-- 点击"打断播放"停止当前说话
-- 或使用快捷键：`Ctrl+Enter` 发送，`Escape` 打断
+- enter text and click "Send Text" to make the avatar speak
+- click"Interrupt playback"stopcurrentspeaking
+- or the shortcuts: `Ctrl+Enter` to send, `Escape` to interrupt
 
-### 4. 在其他应用中使用
+### 4. Use in other applications
 
-- **Zoom/Teams**: 选择摄像头"OBS Virtual Camera"
-- 在腾讯会议中按照如下使用新建的虚拟摄像头：
+- **Zoom/Teams**: selectcamera"OBS Virtual Camera"
+- In WeChat Meeting, use the new virtual camera as follows:
 
 ![1782554830929](image/virtualcam_guide/1782554830929.png)
 
 ---
 
-## 功能概述
+## Overview
 
-### 主要特性
+### Key features
 
-✅ 后台渲染 - 不依赖浏览器页面  
-✅ 自动音频设备 - 自动检测系统默认扬声器  
-✅ 颜色修复 - 自动转换 BGR 到 RGB  
-✅ Web 控制台 - 完整的 HTTP API 和页面控制  
-✅ 实时监控 - 说话状态、设备信息实时显示  
+✅ Headless rendering — no browser page required
+✅ Automatic audio device — auto-detects the system default speakers
+✅ Colour fix — BGR converted to RGB automatically
+✅ Web control panel — complete HTTP API and page controls
+✅ Live monitoring — speaking status and device info shown in real time
 
-### 运行模式
+### Run modes
 
-| 模式       | 命令                       | 说明                                |
+| Mode       | Command                      | Notes                                |
 | ---------- | -------------------------- | ----------------------------------- |
-| 虚拟摄像头 | `--transport virtualcam` | 后台运行，推流到 OBS Virtual Camera |
-| WebRTC     | `--transport webrtc`     | 传统模式，浏览器访问                |
+| virtual camera | `--transport virtualcam` | headless run, streaming to OBS Virtual Camera |
+| WebRTC     | `--transport webrtc`     | classic mode, accessed from a browser |
 
 ---
 
 
-## 使用指南
+## Usage guide
 
-### OBS Studio 安装和配置
+### OBS Studio installation and configuration
 
-#### OBS 与 pyvirtualcam 的关系
+#### How OBS and pyvirtualcam relate
 
-- **OBS Studio**: 提供虚拟摄像头设备驱动
-- **pyvirtualcam**: Python 库，向虚拟摄像头推送视频流
-- **Zoom/Teams/腾讯会议**: 从虚拟摄像头读取画面
+- **OBS Studio**: provides the virtual-camera device driver
+- **pyvirtualcam**: Python library that pushes the video stream to the virtual camera
+- **Zoom/Teams/WeChat Meeting**: read video from the virtual camera
 
-**工作流程**: OBS 创建设备 → pyvirtualcam 推流 → 其他应用读取
+**Workflow**: OBS creates the device → pyvirtualcam streams → other apps read it
 
-#### 安装步骤
+#### installsteps
 
-1. **下载并安装 OBS Studio**
+1. **Download and install OBS Studio**
 
-   - 官网: https://obsproject.com/
-2. **首次使用必须启动 OBS Studio 一次**
+   - official site: https://obsproject.com/
+2. **On first use, launch OBS Studio once**
 
-   - 打开 OBS Studio（首次）
-   - 这会激活虚拟摄像头设备
-   - 关闭 OBS（设备已注册到系统）
-3. **验证虚拟摄像头已注册**
+   - launch OBS Studio (first time)
+   - this activates the virtual-camera device
+   - close OBS (the device is registered with the system)
+3. **Verify the virtual camera is registered**
 
    ```python
    import pyvirtualcam
 
    try:
        cam = pyvirtualcam.Camera(width=640, height=480, fps=30)
-       print(f"成功: {cam.device}")  # 应输出: OBS Virtual Camera
+       print(f"succeeds: {cam.device}")  # expected output: OBS Virtual Camera
        cam.close()
    except Exception as e:
-       print(f"失败: {e}")
+       print(f"fails: {e}")
    ```
 
-**重要提示**:
+**Important**:
 
-- ✅ 首次使用需要启动 OBS 一次
-- ✅ 之后无需打开 OBS，设备自动可用
-- ✅ 系统重启后设备仍然存在
+- ✅ on first use OBS must be launched once
+- ✅ After that OBS need not be opened — the device stays available
+- ✅ the device survives a system reboot
 
-### 前置要求
+### Prerequisites
 
 ```bash
-# 安装 OBS Studio 后安装 Python 依赖
+# install OBS Studio, then the Python dependencies
 pip install pyvirtualcam pyaudio
 ```
 
-### 基本使用
+### Basic usage
 
-#### 自动音频设备（推荐）
+#### Automatic audio device (recommended)
 
 ```bash
 python app.py --transport virtualcam --model wav2lip --avatar_id wav2lip256_avatar1
 ```
 
-#### 手动指定音频设备
+#### Manually specifying the audio device
 
 ```bash
-# 1. 查看音频设备列表
+# 1. listaudiodevice list
 python list_audio_devices.py
 
-# 2. 使用指定设备索引
+# 2. usespecifydevice index
 python app.py --transport virtualcam --audio_output_device 25
 ```
 
-#### 使用 YAML 配置
+#### use YAML config
 
 ```yaml
 # config.yaml
 transport: virtualcam
 model: wav2lip
 avatar_id: wav2lip256_avatar1
-audio_output_device: 25  # 可选
+audio_output_device: 25  # optional
 ```
 
 ```bash
-python app.py  # 自动加载 config.yaml
+python app.py  # auto-loads config.yaml
 ```
 
 ---
 
-## 控制页面功能
+## ControlpageFunction
 
-访问：**http://localhost:8010/virtualcam.html**
+Open: **http://localhost:8010/virtualcam.html**
 
-### 功能模块
+### Feature modules
 
-| 模块               | 功能                                        |
+| Module             | Function                                        |
 | ------------------ | ------------------------------------------- |
-| **状态显示** | 实时说话状态、虚拟摄像头信息、音频设备信息  |
-| **语音输出** | 文本输入、发送文本、打断播放、快捷短语      |
-| **运行配置** | 只读显示当前运行参数（Avatar、TTS、音色等） |
-| **历史记录** | 保存最近 20 条发送记录，点击重播            |
+| **status display** | live speaking status, virtual-camera info, audio-device info  |
+| **Speech output** | text entry, send text, interrupt playback, quick phrases      |
+| **run config** | read-only view of current runtime params (Avatar, TTS, voice etc.) |
+| **History** | keeps the last 20 sends; click to replay            |
 
-### 键盘快捷键
+### Keyboard shortcuts
 
-| 快捷键           | 功能     |
+| Shortcut       | Action       |
 | ---------------- | -------- |
-| `Ctrl + Enter` | 发送文本 |
-| `Escape`       | 打断播放 |
+| `Ctrl + Enter` | sendtext |
+| `Escape`       | Interrupt playback |
 
 ### HTTP API
 
 ```bash
-# 发送文本
+# sendtext
 curl -X POST http://localhost:8010/human \
   -H "Content-Type: application/json" \
-  -d '{"sessionid":"0","type":"echo","text":"你好"}'
+  -d '{"sessionid":"0","type":"echo","text":"hello"}'
 
-# 打断说话
+# Interrupt speech
 curl -X POST http://localhost:8010/interrupt_talk \
   -H "Content-Type: application/json" \
   -d '{"sessionid":"0"}'
 
-# 查询状态
+# Querystatus
 curl -X POST http://localhost:8010/is_speaking \
   -H "Content-Type: application/json" \
   -d '{"sessionid":"0"}'
 
-# 获取完整配置
+# get the full config
 curl http://localhost:8010/api/virtualcam/status
 ```
 
 ---
 
-## 音频设备配置
+## audiodeviceconfig
 
-### 查看设备列表
+### listdevice list
 
 ```bash
 python list_audio_devices.py
 ```
 
-输出示例：
+outputexample:
 
 ```
 [Output Devices]:
 
 Device Index: 5
-  Name: 扬声器 (2- Realtek(R) Audio)
+  Name: Speakers (2- Realtek(R) Audio)
   Output Channels: 2
 
 Device Index: 25
-  Name: 扬声器 (2- Realtek(R) Audio)
+  Name: Speakers (2- Realtek(R) Audio)
   Host API: Windows WASAPI
 ```
 
-### 设备选择建议
+### Device selection advice
 
-1. **优先使用 WASAPI 设备**（索引通常 22-27）- 低延迟
-2. **DirectSound 设备**（索引通常 15-21）- 兼容性好
-3. **留空使用系统默认** - 自动选择，最省心
+1. **Prefer WASAPI devices** (indices usually 22-27) — low latency
+2. **DirectSound devices** (indices usually 15-21) — better compatibility
+3. **Leave blank to use the system default** — auto-selects, least hassle
 
 ---
 
-## 常见问题
+## Common issues
 
-### Q1: 没有声音
+### Q1: no audio
 
-**排查步骤**:
+**Troubleshooting steps**:
 
-1. 查看启动日志：
+1. check the startup log:
 
    ```
-   [VirtualCam Audio] Using default output device: 扬声器 (index 25)
+   [VirtualCam Audio] Using default output device: Speakers (index 25)
    ```
-2. 检查设备索引是否是输出设备：
+2. Check whether the device index is an output device:
 
    ```bash
    python list_audio_devices.py
    ```
-3. 手动指定音频设备：
+3. Manually specify the audio device:
 
    ```bash
    python app.py --transport virtualcam --audio_output_device 25
    ```
-4. 确认 TTS 正常工作（日志有 `doubao tts Time to first chunk`）
+4. verify TTS works (the log shows `doubao tts Time to first chunk`)
 
-### Q2: 画面颜色偏蓝
+### Q2: videolooks blue
 
-**已修复**: 代码自动转换 BGR → RGB
+**Fixed**: the code converts BGR → RGB automatically
 
 ### Q3: RuntimeError: virtual camera output could not be started
 
-**原因**: 虚拟摄像头设备未注册或未激活
+**Cause**: the virtual-camera device is not registered or not activated
 
-**解决步骤**:
+**fixsteps**:
 
-1. 确认已安装 OBS Studio: https://obsproject.com/
-2. **首次使用必须启动 OBS Studio 一次**
-   - 打开 OBS Studio
-   - 关闭 OBS（设备已激活）
-3. 验证设备已注册:
+1. Confirm OBS Studio is installed: https://obsproject.com/
+2. **On first use, launch OBS Studio once**
+   - open OBS Studio
+   - close OBS (the device is activated)
+3. Verify the device is registered:
    ```python
    import pyvirtualcam
    cam = pyvirtualcam.Camera(width=640, height=480, fps=30)
-   print(cam.device)  # 应输出: OBS Virtual Camera
+   print(cam.device)  # expected output: OBS Virtual Camera
    ```
-4. 之后无需打开 OBS，设备自动可用
+4. After that OBS need not be opened — the device stays available
 
 ### Q4: ModuleNotFoundError: No module named 'pyaudio'
 
 ```bash
 pip install pyaudio
-# 或
+# or
 pip install pipwin && pipwin install pyaudio
 ```
 
@@ -266,76 +266,76 @@ pip install pipwin && pipwin install pyaudio
 pip install pyvirtualcam
 ```
 
-### Q6: 如何确认虚拟摄像头正常工作？
+### Q6: How do I confirm the virtual camera works?
 
-1. 启动日志检查：
+1. check the startup log:
 
    ```
    VirtualCam output started: OBS Virtual Camera with resolution 1280x720
    ```
-2. OBS 中验证：
+2. OBS verify in:
 
-   - 添加"视频捕获设备"
-   - 选择"OBS Virtual Camera"
-   - 应该能看到数字人画面
-3. 发送测试：
+   - add a "video capture device"
+   - select"OBS Virtual Camera"
+   - you should see the avatar video
+3. sendtest:
 
    ```bash
-   curl -X POST http://localhost:8010/human -H "Content-Type: application/json" -d '{"sessionid":"0","type":"echo","text":"测试"}'
+   curl -X POST http://localhost:8010/human -H "Content-Type: application/json" -d '{"sessionid":"0","type":"echo","text":"test"}'
    ```
 
-### Q7: 音频延迟严重
+### Q7: Audio latency is high
 
-**优化**:
+**Optimisation**:
 
-1. 使用 WASAPI 设备（低延迟）
-2. 关闭其他音频应用
-3. 检查 CPU 占用率
+1. use WASAPI device (low latency)
+2. Close other audio applications
+3. check CPU usage
 
 ---
 
-## 技术架构
+## Architecture
 
-### 渲染流程
+### Render flow
 
 ```
 app.py
-  └─> 创建 Session 0
-      └─> render() 线程
-          └─> inference() 生成帧
-              └─> process_frames() 推送帧
+  └─> create Session 0
+      └─> render() thread
+          └─> inference() produces frames
+              └─> process_frames() pushframes
                   └─> virtualcam.py
-                      ├─> 视频: BGR→RGB → pyvirtualcam
-                      └─> 音频: PyAudio → 扬声器
+                      ├─> video: BGR→RGB → pyvirtualcam
+                      └─> audio: PyAudio → Speakers
 ```
 
-### API 接口
+### API endpoint
 
-| 接口                       | 方法 | 功能         |
+| endpoint                       | method | Function         |
 | -------------------------- | ---- | ------------ |
-| `/human`                 | POST | 发送文本     |
-| `/interrupt_talk`        | POST | 打断说话     |
-| `/is_speaking`           | POST | 查询说话状态 |
+| `/human`                 | POST | sendtext     |
+| `/interrupt_talk`        | POST | Interrupt speech     |
+| `/is_speaking`           | POST | Queryspeakingstatus |
 
-### 关键文件
+### Key files
 
-| 文件                        | 作用             |
+| file                        | Purpose             |
 | --------------------------- | ---------------- |
-| `config.py`               | 命令行参数定义   |
-| `app.py`                  | 启动逻辑         |
-| `base_avatar.py`          | 渲染线程         |
-| `streamout/virtualcam.py` | 虚拟摄像头输出   |
-| `web/virtualcam.html`     | Web 控制页面     |
-| `list_audio_devices.py`   | 音频设备查询工具 |
+| `config.py`               | CLI argument definitions   |
+| `app.py`                  | startup logic         |
+| `base_avatar.py`          | render thread         |
+| `streamout/virtualcam.py` | virtual-camera output   |
+| `web/virtualcam.html`     | Web Controlpage     |
+| `list_audio_devices.py`   | audio device listing tool |
 
 ---
 
-## 总结
+## Summary
 
-虚拟摄像头功能现已完整实现，支持：
+The virtual camera feature is fully implemented and supports:
 
-✅ **核心功能** - 自动音频检测、颜色修复、后台渲染  
-✅ **易用性** - Web 控制台、HTTP API、交互式操作  
-✅ **稳定性** - 独立线程、异常处理、资源管理  
+✅ **Core features** — automatic audio detection, colour fixes, headless rendering
+✅ **Ease of use** — web control panel, HTTP API, interactive controls
+✅ **Stability** — dedicated threads, exception handling, resource management
 
-现在可以轻松将数字人推流到 Zoom、Teams、OBS 等应用！
+You can now stream the avatar to Zoom, Teams, OBS and similar apps with ease!

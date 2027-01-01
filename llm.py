@@ -18,7 +18,7 @@ LLM_PROVIDERS = {
         "base_url": "https://api.orcarouter.ai/v1",
         "default_model": "orcarouter/auto",
     },
-    # [NYX-LOCAL] Basalt on this machine — OpenAI-compatible, no key, no phone-home.
+    # [NYX-LOCAL] Basalt on this machine - OpenAI-compatible, no key, no phone-home.
     "basalt": {
         "api_key_env": "BASALT_API_KEY",
         "local_api_key": "local",
@@ -33,15 +33,28 @@ def _llm_provider(opt) -> str:
     return getattr(opt, 'llm_provider', 'dashscope') or 'dashscope'
 
 
+def _llm_clients() -> dict:
+    global _LLM_CLIENT_CACHE
+    try:
+        return _LLM_CLIENT_CACHE
+    except NameError:
+        _LLM_CLIENT_CACHE = {}
+        return _LLM_CLIENT_CACHE
+
+
 def _llm_client(opt):
-    """Create the OpenAI-compatible client for the configured provider."""
+    """Cached OpenAI-compatible client per provider (created once, 30 s timeout)."""
     from openai import OpenAI
     cfg = LLM_PROVIDERS.get(_llm_provider(opt), LLM_PROVIDERS['dashscope'])
-    api_key = os.getenv(cfg['api_key_env']) or cfg.get('local_api_key')  # [NYX-LOCAL] local providers need no env key
-    return OpenAI(
-        api_key=api_key,
-        base_url=cfg['base_url'],
-    )
+    clients = _llm_clients()
+    if cfg['base_url'] not in clients:
+        api_key = os.getenv(cfg['api_key_env']) or cfg.get('local_api_key')  # [NYX-LOCAL] local providers need no env key
+        clients[cfg['base_url']] = OpenAI(
+            api_key=api_key,
+            base_url=cfg['base_url'],
+            timeout=30.0,   # [NYX-HARD r4] a hung server must not pin the executor thread
+        )
+    return clients[cfg['base_url']]
 
 
 def _llm_model(opt) -> str:
@@ -60,8 +73,8 @@ def llm_response(message,avatar_session:'BaseAvatar',datainfo:dict={}):
         logger.info(f"llm Time init: {end-start}s,{message}")
         completion = client.chat.completions.create(
             model=model,
-            # [NYX-LOCAL] Persona: Nyx speaking through a face — brief, warm, spoken English.
-            messages=[{'role': 'system', 'content': 'You are Nyx, a witty and warm AI who lives on a powerful home server called Nyx Studios and is speaking aloud through a digital avatar. Reply in 1-3 short conversational sentences in plain English. No markdown, no emoji, no lists — everything you say will be read out loud.'},
+            # [NYX-LOCAL] Persona: Nyx speaking through a face - brief, warm, spoken English.
+            messages=[{'role': 'system', 'content': 'You are Nyx, a witty and warm AI who lives on a powerful home server called Nyx Studios and is speaking aloud through a digital avatar. Reply in 1-3 short conversational sentences in plain English. No markdown, no emoji, no lists - everything you say will be read out loud.'},
                     {'role': 'user', 'content': message}],
             stream=True,
             # Display token usage in the last line of the streamed response.
@@ -69,7 +82,15 @@ def llm_response(message,avatar_session:'BaseAvatar',datainfo:dict={}):
         )
         result=""
         first = True
+        gen0 = getattr(avatar_session, "interrupt_gen", 0)   # [NYX-HARD r4] bail if user interrupts mid-stream
         for chunk in completion:
+            if getattr(avatar_session, "interrupt_gen", 0) != gen0:
+                logger.info("llm stream discarded - user interrupted")
+                try:
+                    completion.close()
+                except Exception:
+                    pass
+                return
             if len(chunk.choices)>0:
                 #print(chunk.choices[0].delta.content)
                 if first:
@@ -80,9 +101,9 @@ def llm_response(message,avatar_session:'BaseAvatar',datainfo:dict={}):
                 if msg is None:
                     continue
                 lastpos=0
-                #msglist = re.split('[,.!;:，。！?]',msg)
+                #msglist = re.split('[,.!;:,. ! ?]',msg)
                 for i, char in enumerate(msg):
-                    if char in ",.!;:，。！？：；" :
+                    if char in ",.!?;:":
                         result = result+msg[lastpos:i+1]
                         lastpos = i+1
                         if len(result)>10:
@@ -96,5 +117,5 @@ def llm_response(message,avatar_session:'BaseAvatar',datainfo:dict={}):
             avatar_session.put_msg_txt(result,datainfo)
 
     except Exception as e:
-        logger.exception('llm exceptiopn:')
+        logger.exception('llm exception:')
         return

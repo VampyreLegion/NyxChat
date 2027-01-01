@@ -1,12 +1,14 @@
 import logging
 import os
  
-# 配置日志器
+# configure logging
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG)
 formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
-os.makedirs('logs', exist_ok=True)   # [NYX-OPS r3] logs/nyxchat.log — matches ops/logrotate/nyxchat
-fhandler = logging.FileHandler('logs/nyxchat.log', encoding="utf-8")  # 可以改为StreamHandler输出到控制台或多个Handler组合使用等。
+os.makedirs('logs', exist_ok=True)
+# [NYX-OPS r4] own file: systemd's StandardOutput=append owns logs/nyxchat.log —
+# two independent appenders on one file interleave under copytruncate.
+fhandler = logging.FileHandler('logs/app.log', encoding="utf-8")  # swap for StreamHandler or multiple handlers as needed
 fhandler.setFormatter(formatter)
 fhandler.setLevel(logging.INFO)
 logger.addHandler(fhandler)

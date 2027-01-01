@@ -131,7 +131,7 @@ class Wav2Lip(nn.Module):
 
         audio_embedding = self.audio_encoder(audio_sequences)  # [bz*5, 1, 80, 16]->[bz*5, 512, 1, 1]
         if a_alpha != 1.:
-            audio_embedding *= a_alpha                         #放大音频强度
+            audio_embedding *= a_alpha                         #amplify audio strength
 
         feats = []
         x = face_sequences
@@ -194,15 +194,15 @@ class Wav2Lip_disc_qual(nn.Module):
         self.binary_pred = nn.Sequential(nn.Conv2d(512, 1, kernel_size=1, stride=1, padding=0), nn.Sigmoid())
         self.label_noise = .0
 
-    def get_lower_half(self, face_sequences):                      #取得输入图片的下半部分。
+    def get_lower_half(self, face_sequences):                      #Take the lower half of the input image.
         return face_sequences[:, :, face_sequences.size(2) // 2:]
 
-    def to_2d(self, face_sequences):                               #将输入的图片序列连接起来，形成一个二维的tensor。
+    def to_2d(self, face_sequences):                               #Concatenate the input image sequence into a 2-D tensor.
         B = face_sequences.size(0)
         face_sequences = torch.cat([face_sequences[:, :, i] for i in range(face_sequences.size(2))], dim=0)
         return face_sequences
 
-    def perceptual_forward(self, false_face_sequences):            #前传生成图像
+    def perceptual_forward(self, false_face_sequences):            #forward pass on generated images
         false_face_sequences = self.to_2d(false_face_sequences)    #[bz, 3, 5, 256, 256]->[bz*5, 3, 256, 256]
         false_face_sequences = self.get_lower_half(false_face_sequences)#[bz*5, 3, 256, 256]->[bz*5, 3, 128, 256]
 
@@ -212,7 +212,7 @@ class Wav2Lip_disc_qual(nn.Module):
 
         return self.binary_pred(false_feats).view(len(false_feats), -1) #[bz*5, 512, 1, 1]->[bz*5, 1, 1]
 
-    def forward(self, face_sequences):                             #前传真值图像
+    def forward(self, face_sequences):                             #forward pass on real images
         face_sequences = self.to_2d(face_sequences)
         face_sequences = self.get_lower_half(face_sequences)
 

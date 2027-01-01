@@ -1,13 +1,13 @@
 ###############################################################################
 #  Copyright (C) 2024 LiveTalking@lipku https://github.com/lipku/LiveTalking
 #  email: lipku@foxmail.com
-# 
+#
 #  Licensed under the Apache License, Version 2.0 (the "License");
 #  you may not use this file except in compliance with the License.
 #  You may obtain a copy of the License at
-#  
+#
 #       http://www.apache.org/licenses/LICENSE-2.0
-# 
+#
 #  Unless required by applicable law or agreed to in writing, software
 #  distributed under the License is distributed on an "AS IS" BASIS,
 #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
@@ -15,7 +15,7 @@
 #  limitations under the License.
 ###############################################################################
 #
-#  Avatar 基类 — 合并自 basereal.py，集成到 Async Pipeline
+#  Avatar base class - merged from basereal.py, integrated with the Async Pipeline
 #
 
 import math
@@ -57,7 +57,7 @@ from utils.image import read_imgs,mirror_index
 @dataclass
 class AudioFrameData:
     data: NDArray[np.float32]
-    type: int = 0  # 默认值
+    type: int = 0  # default
     userdata: dict = field(default_factory=dict)
 
 class BaseAvatar:
@@ -80,6 +80,7 @@ class BaseAvatar:
         self.custom_index = {}
         self.msgqueues = []
         self._msgqueues_lock = Lock()
+        self.interrupt_gen = 0   # [NYX-HARD r4] bumped on flush_talk; llm stream checks it per chunk
         # self.custom_opt = {}
         self.__loadcustom()
 
@@ -115,7 +116,7 @@ class BaseAvatar:
             'virtualcam': 'streamout.virtualcam'
         }
 
-        # 初始化 Output 模块
+        # initialise the output module
         if opt.transport in _output_modules:
             try:
                 importlib.import_module(_output_modules[opt.transport])
@@ -125,16 +126,16 @@ class BaseAvatar:
         else:
             logger.error(f"Output transport {opt.transport} not found in map.")
 
-    # 如果系统没有使用 pipeline，或者为了向后兼容原来的 ttsreal.py
+    # when no pipeline is configured, or for legacy ttsreal.py compatibility
     def put_msg_txt(self, msg, datainfo:dict={}):
         if hasattr(self, 'tts'):
             self.tts.put_msg_txt(msg, datainfo)
-    
+
     def put_audio_frame(self, audio_chunk:NDArray[np.float32], datainfo:dict={}): # 16khz 20ms pcm
         if hasattr(self, 'asr'):
             self.asr.put_audio_frame(audio_chunk, datainfo)
 
-    def put_audio_file(self, filebyte, datainfo:dict={}): 
+    def put_audio_file(self, filebyte, datainfo:dict={}):
         input_stream = BytesIO(filebyte)
         stream = self.__create_bytes_stream(input_stream)
         streamlen = stream.shape[0]
@@ -147,12 +148,12 @@ class BaseAvatar:
                 first = False
             if streamlen - self.chunk < self.chunk:
                 eventpoint = {'status': 'end'}
-            eventpoint.update(**datainfo) 
+            eventpoint.update(**datainfo)
             self.put_audio_frame(stream[idx:idx+self.chunk], eventpoint)
             streamlen -= self.chunk
             idx += self.chunk
 
-    def put_audio_filepath(self, filepath, datainfo:dict={}): 
+    def put_audio_filepath(self, filepath, datainfo:dict={}):
         stream = self.__create_bytes_stream(filepath)
         streamlen = stream.shape[0]
         idx = 0
@@ -164,11 +165,11 @@ class BaseAvatar:
                 first = False
             if streamlen - self.chunk < self.chunk:
                 eventpoint = {'status': 'end'}
-            eventpoint.update(**datainfo) 
+            eventpoint.update(**datainfo)
             self.put_audio_frame(stream[idx:idx+self.chunk], eventpoint)
             streamlen -= self.chunk
             idx += self.chunk
-    
+
     def __create_bytes_stream(self, byte_stream):
         stream, sample_rate = sf.read(byte_stream) # [T*sample_rate,] float64
         logger.info(f'[INFO]put audio stream {sample_rate}: {stream.shape}')
@@ -177,7 +178,7 @@ class BaseAvatar:
         if stream.ndim > 1:
             logger.info(f'[WARN] audio has {stream.shape[1]} channels, only use the first.')
             stream = stream[:, 0]
-    
+
         if sample_rate != self.sample_rate and stream.shape[0] > 0:
             logger.info(f'[WARN] audio sample rate is {sample_rate}, resampling into {self.sample_rate}.')
             stream = resampy.resample(x=stream, sr_orig=sample_rate, sr_new=self.sample_rate)
@@ -185,18 +186,19 @@ class BaseAvatar:
         return stream
 
     def flush_talk(self):
+        self.interrupt_gen += 1   # [NYX-HARD r4] invalidate any in-flight LLM stream
         if hasattr(self, 'tts') and hasattr(self.tts, 'flush_talk'):
             self.tts.flush_talk()
         if hasattr(self, 'asr') and hasattr(self.asr, 'flush_talk'):
             self.asr.flush_talk()
-        self.custom_audiotype = 0  
+        self.custom_audiotype = 0
 
     # def flush(self):
     #     self.flush_talk()
 
     def is_speaking(self) -> bool:
         return self.speaking
-    
+
     def __loadcustom(self):
         if not hasattr(self.opt, 'customopt') or not self.opt.customopt:
             return
@@ -251,7 +253,7 @@ class BaseAvatar:
                     '-s', "{}x{}".format(self.width, self.height),
                     '-r', str(25),
                     '-i', '-',
-                    '-pix_fmt', 'yuv420p', 
+                    '-pix_fmt', 'yuv420p',
                     '-vcodec', "h264",
                     f'temp{self.opt.sessionid}.mp4']
         self._record_video_pipe = subprocess.Popen(command, shell=False, stdin=subprocess.PIPE)
@@ -267,7 +269,7 @@ class BaseAvatar:
         self._record_audio_pipe = subprocess.Popen(acommand, shell=False, stdin=subprocess.PIPE)
 
         self.recording = True
-    
+
     def record_video_data(self, image):
         if self.width == 0:
             self.height, self.width, _ = image.shape
@@ -277,30 +279,30 @@ class BaseAvatar:
     def record_audio_data(self, frame):
         if self.recording:
             self._record_audio_pipe.stdin.write(frame.tobytes())
-		
+
     def stop_recording(self):
         if not self.recording:
             return
-        self.recording = False 
+        self.recording = False
         self._record_video_pipe.stdin.close()
         self._record_video_pipe.wait()
         self._record_audio_pipe.stdin.close()
         self._record_audio_pipe.wait()
-        
+
         record_path = os.path.join('data', 'record')
         os.makedirs(record_path, exist_ok=True)
         output_file = os.path.join(record_path, f"{self.opt.sessionid}.mp4")
-        
+
         temp_aac = f"temp{self.opt.sessionid}.aac"
         temp_mp4 = f"temp{self.opt.sessionid}.mp4"
-        
-        subprocess.run(   # [NYX-HARD r2] argv exec — sessionid must never reach a shell
+
+        subprocess.run(   # [NYX-HARD r2] argv exec - sessionid must never reach a shell
             ["ffmpeg", "-y", "-i", temp_aac, "-i", temp_mp4,
              "-c:v", "copy", "-c:a", "copy", output_file],
             check=False,
         )
-        
-        # 删除临时文件
+
+        # delete the temp file
         try:
             os.remove(temp_aac)
             os.remove(temp_mp4)
@@ -313,8 +315,8 @@ class BaseAvatar:
     #     if turn % 2 == 0:
     #         return res
     #     else:
-    #         return size - res - 1 
-    
+    #         return size - res - 1
+
     def get_custom_audio_stream(self, audiotype):
         idx = self.custom_audio_index[audiotype]
         stream = self.custom_audio_cycle[audiotype][idx:idx+self.chunk]
@@ -322,7 +324,7 @@ class BaseAvatar:
         if self.custom_audio_index[audiotype] >= self.custom_audio_cycle[audiotype].shape[0]:
             self.custom_audiotype = 1
         return stream
-    
+
     def set_custom_state(self, audiotype, reinit=True):
         print('set_custom_state:', audiotype)
         if self.custom_audio_index.get(audiotype) is None:
@@ -332,12 +334,12 @@ class BaseAvatar:
             self.custom_audio_index[audiotype] = 0
             self.custom_index[audiotype] = 0
 
-    # ========================== 核心渲染及 Pipeline 桥接 ==========================
+    # ========================== Core render & pipeline bridge ==========================
     def get_avatar_length(self):
         if hasattr(self, 'frame_list_cycle'):
             return len(self.frame_list_cycle)
         return 1
-        
+
     def inference(self, quit_event):
         length = self.get_avatar_length()
         index = 0
@@ -345,8 +347,8 @@ class BaseAvatar:
         counttime = 0
         last_speaking = False
 
-        # syncnet_T = 12  # 时间步
-        # weight_dtype = torch.float16  # 数据类型
+        # syncnet_T = 12  # time steps
+        # weight_dtype = torch.float16  # dtype
         # infernum = 0
         logger.info('start inference')
         while not quit_event.is_set():
@@ -356,11 +358,11 @@ class BaseAvatar:
                 audiofeat_batch = self.asr.feat_queue.get(block=True, timeout=1)
             except queue.Empty:
                 continue
-                
+
             is_all_silence = True
             audio_frames: list[AudioFrameData] = []
             aborted = False
-            while len(audio_frames) < self.batch_size * 2:   # [NYX-HARD r2] quit-aware, no deadlock on shutdown
+            while len(audio_frames) < self.batch_size * 2:  # [NYX-HARD r2] quit-aware, no deadlock on shutdown
                 if quit_event.is_set():
                     aborted = True
                     break
@@ -374,16 +376,16 @@ class BaseAvatar:
             if aborted:
                 break
 
-             # 检测状态变化
+             # detect state changes
             current_speaking = not is_all_silence
 
-            if is_all_silence: #全为静音数据，只需要取fullimg，不需要推理
+            if is_all_silence: #all-silence data: take fullimg only, no inference
                 for i in range(self.batch_size):
                     idx = mirror_index(length, index)
                     self.res_frame_queue.put((None, audio_frames[i*2:i*2+2], idx))
                     index = index + 1
             else:
-                if current_speaking and not last_speaking and self.custom_index.get(1) is not None: #从静音到说话切换,并且有自定义静态视频
+                if current_speaking and not last_speaking and self.custom_index.get(1) is not None: #silent→speaking switch and a custom idle video exists
                     index = 0
                 t = time.perf_counter()
 
@@ -398,56 +400,56 @@ class BaseAvatar:
                 for i, res_frame in enumerate(pred):
                     self.res_frame_queue.put((res_frame, audio_frames[i*2:i*2+2], mirror_index(length, index)))
                     index = index + 1
-                    
+
             if current_speaking != last_speaking:
-                logger.info(f"inference 状态切换：{'说话' if last_speaking else '静音'} → {'说话' if current_speaking else '静音'}")
-                last_speaking = current_speaking         
+                logger.info(f"inference state transition: {'speaking' if last_speaking else 'silent'} → {'speaking' if current_speaking else 'silent'}")
+                last_speaking = current_speaking
         logger.info('baseavatar inference thread stop')
 
     def process_frames(self,quit_event):
-        enable_transition = False  # 设置为False禁用过渡效果，True启用
-        
+        enable_transition = False  # False disables transition effects
+
         _last_speaking = False
         _transition_start = time.time()
         if enable_transition:
-            _transition_duration = 0.1  # 过渡时间
-            _last_silent_frame = None  # 静音帧缓存
-            _last_speaking_frame = None  # 说话帧缓存
+            _transition_duration = 0.1  # transition seconds
+            _last_silent_frame = None  # silent-frame cache
+            _last_speaking_frame = None  # speaking-frame cache
 
         self.output.start()
-        
+
         while not quit_event.is_set():
             try:
                 audio_frames: list[AudioFrameData]
                 res_frame,audio_frames,idx = self.res_frame_queue.get(block=True, timeout=1)
             except queue.Empty:
                 continue
-            
-            # 检测状态变化
+
+            # detect state changes
             current_speaking = not (audio_frames[0].type!=0 and audio_frames[1].type!=0)
             if current_speaking != _last_speaking:
-                logger.info(f"状态切换：{'说话' if _last_speaking else '静音'} → {'说话' if current_speaking else '静音'}")
+                logger.info(f"state transition: {'speaking' if _last_speaking else 'silent'} → {'speaking' if current_speaking else 'silent'}")
                 _transition_start = time.time()
             _last_speaking = current_speaking
 
-            if audio_frames[0].type!=0 and audio_frames[1].type!=0: #全为静音数据，只需要取fullimg
+            if audio_frames[0].type!=0 and audio_frames[1].type!=0: #all-silence data: take fullimg only
                 self.speaking = False
                 audiotype = audio_frames[0].type
-                if self.custom_index.get(audiotype) is not None: #有自定义视频
+                if self.custom_index.get(audiotype) is not None: #a custom video exists
                     mirindex = mirror_index(len(self.custom_img_cycle[audiotype]),self.custom_index[audiotype])
                     target_frame = self.custom_img_cycle[audiotype][mirindex]
                     self.custom_index[audiotype] += 1
                 else:
                     target_frame = self.frame_list_cycle[idx]
-                
+
                 if enable_transition:
-                    # 说话→静音过渡
+                    # speaking→silent transition
                     if time.time() - _transition_start < _transition_duration and _last_speaking_frame is not None:
                         alpha = min(1.0, (time.time() - _transition_start) / _transition_duration)
                         combine_frame = cv2.addWeighted(_last_speaking_frame, 1-alpha, target_frame, alpha, 0)
                     else:
-                        combine_frame = target_frame.copy()   # [NYX-HARD r2] never hand out the cached frame — putText below mutates
-                    # 缓存静音帧
+                        combine_frame = target_frame.copy()   # [NYX-HARD r2] never hand out the cached frame - putText below mutates
+                    # cache silent frame
                     _last_silent_frame = combine_frame.copy()
                 else:
                     combine_frame = target_frame.copy()       # same reason
@@ -459,20 +461,20 @@ class BaseAvatar:
                     logger.warning(f"paste_back_frame error: {e}")
                     continue
                 if enable_transition:
-                    # 静音→说话过渡
+                    # silent→speaking transition
                     if time.time() - _transition_start < _transition_duration and _last_silent_frame is not None:
                         alpha = min(1.0, (time.time() - _transition_start) / _transition_duration)
                         combine_frame = cv2.addWeighted(_last_silent_frame, 1-alpha, current_frame, alpha, 0)
                     else:
                         combine_frame = current_frame
-                    # 缓存说话帧
+                    # cache speaking frame
                     _last_speaking_frame = combine_frame.copy()
                 else:
                     combine_frame = current_frame
 
             cv2.putText(combine_frame, "NyxChat", (10, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.3, (128,128,128), 1)
-            
-            # 使用统一输出接口推送视频帧
+
+            # push video frames via the unified output interface
             self.output.push_video_frame(combine_frame)
             self.record_video_data(combine_frame)
 
@@ -480,26 +482,26 @@ class BaseAvatar:
                 #frame,type,eventpoint = audio_frame
                 frame = (audio_frame.data * 32767).astype(np.int16)
 
-                # 使用统一输出接口推送音频帧
+                # push audio frames via the unified output interface
                 self.output.push_audio_frame(frame, audio_frame.userdata)
                 self.record_audio_data(frame)
-                
+
             # if self.opt.transport == 'virtualcam' and hasattr(self.output, '_cam') and self.output._cam:
             #     self.output._cam.sleep_until_next_frame()
 
         self.output.stop()
-        logger.info('baseavatar process_frames thread stop') 
+        logger.info('baseavatar process_frames thread stop')
 
     def render(self,quit_event):
         self.quit_event = quit_event
-        
+
         self.init_customindex()
         self.tts.render(quit_event)
 
         infer_quit_event = mp.Event()
         infer_thread = Thread(target=self.inference, args=(infer_quit_event,))
         infer_thread.start()
-        
+
         process_quit_event = Event()
         process_thread = Thread(target=self.process_frames, args=(process_quit_event,))
         process_thread.start()
@@ -508,7 +510,7 @@ class BaseAvatar:
         totaltime=0
         _starttime=time.perf_counter()
         _totalframe=0
-        while not quit_event.is_set(): 
+        while not quit_event.is_set():
             t = time.perf_counter()
             self.asr.run_step()
 
