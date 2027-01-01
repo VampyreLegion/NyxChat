@@ -102,9 +102,18 @@ class SessionManager:
             avatar_session = self.sessions.pop(sessionid, None)
             try:
                 if avatar_session is not None:
-                    if hasattr(avatar_session, 'close_eyes'):
+                    if hasattr(avatar_session, 'close_eyes') or hasattr(avatar_session, 'close_vision'):
                         import threading
-                        threading.Thread(target=avatar_session.close_eyes, daemon=True).start()
+
+                        def _close_senses(s=avatar_session):
+                            for name in ('close_eyes', 'close_vision'):
+                                fn = getattr(s, name, None)
+                                if fn is not None:
+                                    try:
+                                        fn()
+                                    except Exception:
+                                        logger.debug(f"{name} failed", exc_info=True)
+                        threading.Thread(target=_close_senses, daemon=True).start()
                     if getattr(avatar_session, 'quit_event', None) is not None:
                         avatar_session.flush_talk()
                         avatar_session.quit_event.set()

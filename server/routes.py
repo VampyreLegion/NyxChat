@@ -126,6 +126,26 @@ async def interrupt_talk(request):
         return json_error(str(e))
 
 
+async def set_vision(request):
+    """[NYX-VISION v1.7.0] POST /set_vision {sessionid, on:true|false}.
+    Toggles the room webcam feed; when on, chat messages carry the latest
+    frame to the vision LLM so she can see what you hold up."""
+    try:
+        params: dict = await request.json()
+        sessionid = params.get('sessionid', '')
+        avatar_session = get_session(request, sessionid)
+        if avatar_session is None:
+            return json_error("session not found")
+        on = bool(params.get('on', True))
+        ok = avatar_session.set_vision(on)
+        if on and not ok:
+            return json_error("vision unavailable (no camera)")
+        return json_ok(data={"vision": "on" if ok and on else "off"})
+    except Exception as e:
+        logger.exception('set_vision exception:')
+        return json_error(str(e))
+
+
 async def get_framing(request):
     """[NYX-FRAMING v1.6.1] GET /api/framing?avatar_id=nyx_mt -> bust framing or null."""
     try:
@@ -420,6 +440,7 @@ def setup_routes(app):
     app.router.add_post("/interrupt_talk", interrupt_talk)
     app.router.add_post("/chat/clear", clear_chat)   # [NYX-FEAT]
     app.router.add_post("/set_eyes", set_eyes)   # [NYX-EYES v1.6.0]
+    app.router.add_post("/set_vision", set_vision)   # [NYX-VISION v1.7.0]
     app.router.add_post("/is_speaking", is_speaking)
     app.router.add_get("/api/admin/config", admin_config)
     app.router.add_get("/api/admin/sessions", admin_sessions)

@@ -240,6 +240,13 @@
                         </div>
                     </div>
                     <div class="mb-2">
+                        <label class="form-label">Vision <span class="param-hint">(POST /set_vision — live)</span></label>
+                        <div class="btn-group w-100" role="group" id="visionGroup">
+                            <button type="button" class="btn-outline-custom btn-sm vision-mode" data-vis="off">Off</button>
+                            <button type="button" class="btn-outline-custom btn-sm vision-mode" data-vis="on"><i class="bi bi-camera-video"></i> See the Room</button>
+                        </div>
+                    </div>
+                    <div class="mb-2">
                         <label class="form-label d-flex justify-content-between align-items-center">
                             <span>Text <span class="param-hint">(Enter sends · Shift+Enter newline)</span></span>
                             <span class="d-inline-flex align-items-center gap-1"><select class="form-select form-select-sm" style="width:auto;" id="chatPreset" title="Persona &amp; voice preset"></select><button type="button" class="btn-outline-custom btn-sm py-0 px-2" onclick="reloadPresets()" title="Reload presets.yaml"><i class="bi bi-arrow-clockwise"></i></button></span>
@@ -354,6 +361,8 @@ function setSessionId(sid) {
     if (sid) {
         const saved = localStorage.getItem('nyx_eye_mode');
         if (saved && saved !== 'off') setTimeout(() => setEyeMode(saved), 300);
+        // [NYX-VISION v1.7.0] same treatment for the room feed
+        if (localStorage.getItem('nyx_vision') === 'on') setTimeout(() => setVision(true), 600);
     }
 }
 
@@ -959,6 +968,32 @@ document.querySelectorAll('.eye-mode').forEach(b =>
 // [NYX-EYES v1.6.2] initial button state only — the authoritative re-apply for every
 // connect lives in setSessionId() (r13: the old tryRestore poll loop double-fired POST /set_eyes)
 markEyeMode(localStorage.getItem('nyx_eye_mode') || 'off');
+
+// --- [NYX-VISION v1.7.0] room webcam feed to the AGI brain -------------------
+function setVision(on) {
+    if (!sessionid) { showToast('Connect first — vision is per session.', 'warning'); return; }
+    markVision(on);
+    fetch('/set_vision', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionid: String(sessionid), on: !!on }),
+    }).then(r => r.json()).then(d => {
+        if (d.code !== 0) { showToast('Vision failed: ' + (d.msg || 'error'), 'danger'); markVision(false); return; }
+        localStorage.setItem('nyx_vision', on ? 'on' : 'off');
+        markVision(d.data.vision === 'on');
+        showToast(d.data.vision === 'on' ? 'Vision on — she can see the room now.' : 'Vision off.', 'success');
+    }).catch(() => { showToast('Vision request failed', 'danger'); markVision(false); });
+}
+function markVision(on) {
+    document.querySelectorAll('.vision-mode').forEach(b => {
+        const active = (b.dataset.vis === 'on') === !!on;
+        b.classList.toggle('btn-primary-custom', active);
+        b.classList.toggle('btn-outline-custom', !active);
+    });
+}
+document.querySelectorAll('.vision-mode').forEach(b =>
+    b.addEventListener('click', () => setVision(b.dataset.vis === 'on')));
+markVision(localStorage.getItem('nyx_vision') === 'on');
 
 loadPresets();
 </script>

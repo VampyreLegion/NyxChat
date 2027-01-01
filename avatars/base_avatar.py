@@ -233,6 +233,42 @@ class BaseAvatar:
             except Exception:
                 logger.debug("eye_brain close failed", exc_info=True)
 
+    # ---- [NYX-VISION v1.7.0] room feed for the AGI --------------------------
+    def set_vision(self, on: bool) -> bool:
+        """Toggle the webcam room feed. Returns the resulting availability
+        (False when turning on failed, e.g. no free camera)."""
+        if on:
+            if getattr(self, "vision_svc", None) is not None:
+                return True
+            try:
+                from nyx_eyes import VisionService
+                self.vision_svc = VisionService()
+                return True
+            except Exception as e:
+                logger.warning(f"[nyx-vision] could not start: {e}")
+                self.vision_svc = None
+                return False
+        self.close_vision()
+        return True
+
+    def close_vision(self):
+        svc = getattr(self, "vision_svc", None)
+        if svc is not None:
+            try:
+                svc.close()
+            except Exception:
+                logger.debug("vision close failed", exc_info=True)
+        self.vision_svc = None
+
+    def get_vision_frame_b64(self):
+        svc = getattr(self, "vision_svc", None)
+        if svc is None:
+            return None
+        try:
+            return svc.jpeg_b64()
+        except Exception:
+            return None
+
     def flush_talk(self):
         self.interrupt_gen += 1   # [NYX-HARD r4] invalidate any in-flight LLM stream
         if hasattr(self, 'tts') and hasattr(self.tts, 'flush_talk'):

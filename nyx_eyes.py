@@ -24,6 +24,7 @@ import os
 import random
 import threading
 import time
+from typing import Optional
 
 import cv2
 import numpy as np
@@ -120,17 +121,18 @@ class EyeBrain:
 
     # ---- mode internals ----------------------------------------------------
     def _procedural_gaze(self, now):
-        # saccade: new small target every 0.3-1.5 s, Gaussian around centre
+        # saccade: new target every 0.3-1.5 s, Gaussian around centre
+        # [NYX-EYES v1.7.0] amplitude up ~40% per Legion: more alive feel
         if now >= self._next_saccade_t:
             ang = random.uniform(0, 2 * math.pi)
-            r = abs(random.gauss(0, 0.16))
+            r = abs(random.gauss(0, 0.22))
             self._gaze_target = np.array(
                 [math.cos(ang) * r, math.sin(ang) * r * 0.7], np.float32)
             self._next_saccade_t = now + random.uniform(0.3, 1.5)
         # long fixation: slow wander so she never looks welded
         if now - self._stare_t > 2.5:
             self._gaze_target = self._gaze_target + np.array(
-                [random.uniform(-0.03, 0.03), random.uniform(-0.02, 0.02)], np.float32)
+                [random.uniform(-0.045, 0.045), random.uniform(-0.03, 0.03)], np.float32)
             self._stare_t = now
         self._gaze = self._gaze + (self._gaze_target - self._gaze) * 0.35
 
@@ -141,9 +143,10 @@ class EyeBrain:
             return
         # follow the viewer's head offset, inverted so she "looks at" them,
         # smoothed hard (no jitter), clamped to anatomical range
-        desired = -self._viewer * 1.4
-        desired[0] = _clampf(desired[0], -0.55, 0.55)
-        desired[1] = _clampf(desired[1], -0.40, 0.40)
+        # [NYX-EYES v1.7.0] gain & clamps up so follow-through is clearly visible
+        desired = -self._viewer * 1.9
+        desired[0] = _clampf(desired[0], -0.75, 0.75)
+        desired[1] = _clampf(desired[1], -0.55, 0.55)
         self._gaze = self._gaze + (desired - self._gaze) * 0.12
 
     # ---- camera ------------------------------------------------------------
@@ -291,7 +294,15 @@ class MuseEyeRenderer:
                     continue
                 pt = lambda i: np.array([lm[i].x * w, lm[i].y * h], np.float32)
                 g = {k: np.array([pt(i) for i in v], np.float32) for k, v in groups.items()}
-                g["span"] = float(np.linalg.norm(g["el"][0] - g["el"][1]))
+                # [NYX-EYES v1.7.0] bake centres: iris centroid + eye aperture centre
+                # per eye, so _gaze can re-centre a drifted iris (Legion: right eye
+                # sat right of left at rest) and drive both eyes conjugately.
+                g["il_c"] = g["il"].mean(0)
+                g["ir_c"] = g["ir"].mean(0)
+                g["el_c"] = (g["el"][0] + g["el"][1]) / 2.0
+                g["er_c"] = (g["er"][0] + g["er"][1]) / 2.0
+                g["span"] = float((np.linalg.norm(g["el"][0] - g["el"][1])
+                                   + np.linalg.norm(g["er"][0] - g["er"][1])) / 2.0)
                 out.append(g)
         finally:
             landmarker.close()
@@ -308,8 +319,10 @@ class MuseEyeRenderer:
         if blink > 0.08:
             out = self._blink(out, lm, blink)
         gmag = float(np.hypot(*gaze))
-        if gmag > 0.03:
-            out = self._gaze(out, lm, gaze, gmag)
+        # [NYX-EYES v1.7.0] with baked centres, always run _gaze: even with zero
+        # gaze it cancels each eye's resting drift (symmetry at rest).
+        if gmag > 0.03 or "il_c" in lm:
+            out = self._gaze(out, lm, gaze, max(gmag, 1e-6))
         return out
 
     @staticmethod
@@ -354,11 +367,22 @@ class MuseEyeRenderer:
         return img
 
     def _gaze(self, img, lm, gaze, mag):
-        amp = min(mag, 0.6) * 0.16 * lm["span"]           # px, anatomically modest
-        dx = float(gaze[0]) / max(mag, 1e-6) * amp
-        dy = float(gaze[1]) / max(mag, 1e-6) * amp * 0.55
-        for grp in ("il", "ir"):
+        # [NYX-EYES v1.7.0] amp up ~40% (Legion: more movement). Each iris is
+        # driven to (its own eye centre + shared gaze offset): the per-eye
+        # iris-minus-centre baseline is measured at bake time and cancelled,
+        # so a source-frame drift (one eye resting outward) no longer survives —
+        # both eyes move CONJUGATELY, same direction, same magnitude.
+        amp = min(mag, 0.8) * 0.22 * lm["span"]
+        ux = float(gaze[0]) / max(mag, 1e-6)
+        uy = float(gaze[1]) / max(mag, 1e-6) * 0.6
+        for grp, ic_key, ec_key in (("il", "il_c", "el_c"), ("ir", "ir_c", "er_c")):
             pts = lm[grp]
+            ic, ec = lm.get(ic_key), lm.get(ec_key)
+            if ic is None or ec is None:
+                dx, dy = ux * amp, uy * amp              # legacy bake: shared shift
+            else:
+                dx = (ec[0] + ux * amp) - ic[0]          # re-centre + gaze
+                dy = (ec[1] + uy * amp) - ic[1]
             x0, y0 = pts.min(0).astype(int)
             x1, y1 = pts.max(0).astype(int)
             x0, y0 = max(0, x0 - 2), max(0, y0 - 2)
@@ -406,3 +430,77 @@ class DittoEyeController:
         if self._thread:
             self._thread.join(timeout=2)
             self._thread = None
+
+
+# ---------------------------------------------------------------------------
+#  [NYX-VISION v1.7.0] room feed for the AGI brain
+# ---------------------------------------------------------------------------
+class VisionService:
+    """Holds a webcam open and the most recent JPEG so chat requests can attach
+    'what the room looks like right now' to the vision-LLM call. Legion flips
+    it per session (Vision On/Off button); grabbing at ~2 fps keeps the frame
+    fresh (<1 s old) without costing meaningful CPU/GPU when nobody asks."""
+
+    GRAB_S = 0.5
+    MAX_AGE_S = 15.0
+
+    def __init__(self, width: int = 1280, height: int = 720):
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._jpeg: Optional[bytes] = None
+        self._t = 0.0
+        cap = None
+        dev_used = None
+        # /dev/video1 preferred: /dev/video0 usually streams eye tracking.
+        for dev in (1, 0):
+            c = cv2.VideoCapture(dev)
+            if c.isOpened():
+                cap, dev_used = c, dev
+                break
+            c.release()
+        if cap is None:
+            raise RuntimeError("no webcam available for vision")
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+        self._cap = cap
+        self._dev = dev_used
+        self._thread = threading.Thread(target=self._loop, daemon=True,
+                                        name="nyx-vision")
+        self._thread.start()
+        logger.info("[nyx-vision] room feed ON (device %d, %dx%d)", dev_used, width, height)
+
+    def _loop(self):
+        import time as _t
+        while not self._stop.is_set():
+            try:
+                ok, frame = self._cap.read()
+                if ok:
+                    ok2, buf = cv2.imencode(".jpg", frame,
+                                            [int(cv2.IMWRITE_JPEG_QUALITY), 82])
+                    if ok2:
+                        with self._lock:
+                            self._jpeg = buf.tobytes()
+                            self._t = _t.time()
+            except Exception as e:
+                logger.debug("[nyx-vision] grab skipped: %s", e)
+            self._stop.wait(self.GRAB_S)
+
+    def jpeg_b64(self) -> Optional[str]:
+        """Most recent room frame as base64 JPEG, or None if stale/absent."""
+        import base64 as _b64
+        import time as _t
+        with self._lock:
+            if self._jpeg is None or (_t.time() - self._t) > self.MAX_AGE_S:
+                return None
+            return _b64.b64encode(self._jpeg).decode("ascii")
+
+    def close(self):
+        self._stop.set()
+        if self._thread:
+            self._thread.join(timeout=3)
+            self._thread = None
+        try:
+            self._cap.release()
+        except Exception:
+            pass
+        logger.info("[nyx-vision] room feed OFF")

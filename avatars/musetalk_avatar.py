@@ -127,6 +127,28 @@ class MuseReal(BaseAvatar):
 
         self.asr = WhisperASR(opt,self,self.audio_processor)
         self.asr.warm_up()
+        # [NYX-SYNC v1.7.0] Pre-load the mouth pipeline: one real silent batch
+        # through whisper -> pe -> unet -> vae -> paste_back -> eyes at session
+        # start, so the FIRST utterance never pays first-call costs (the lips
+        # used to be a beat behind on word one, perfect after). Also warms the
+        # eye-landmark bake out of the critical path.
+        try:
+            import time as _t
+            _t0 = _t.time()
+            silent = np.zeros(16000, np.float32)
+            feat = self.audio_processor.audio2feat(silent)
+            feats = []
+            for i in range(self.batch_size):
+                sel, _ = self.asr._get_sliced_feature(
+                    feature_array=feat, vid_idx=i + self.asr.stride_left_size // 2,
+                    audio_feat_win=[2, 3], feature_idx_multiplier=2)
+                feats.append(sel.reshape(-1, 384))
+            preds = self.inference_batch(len(self.input_latent_list_cycle) // 2, feats)
+            self.paste_back_frame(preds[0], len(self.input_latent_list_cycle) // 2)
+            logger.info("[nyx-sync] mouth pipeline primed in %.2fs (first-word sync warm)",
+                        _t.time() - _t0)
+        except Exception as e:
+            logger.warning(f"[nyx-sync] pre-prime skipped: {e}")
     
 
     @torch.no_grad()

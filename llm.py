@@ -197,12 +197,39 @@ def llm_response(message, avatar_session: 'BaseAvatar', datainfo: dict = None):
             + [{'role': 'user', 'content': message}]
         )
 
+        # [NYX-VISION v1.7.0] Vision On -> attach the freshest room frame so the
+        # vision-LLM sees what Legion is talking about / holding up.
+        img_b64 = None
+        try:
+            img_b64 = avatar_session.get_vision_frame_b64()
+        except Exception:
+            img_b64 = None
+        if img_b64:
+            messages[-1] = {'role': 'user', 'content': [
+                {'type': 'text', 'text': message},
+                {'type': 'image_url',
+                 'image_url': {'url': 'data:image/jpeg;base64,' + img_b64}},
+            ]}
+            logger.info("[nyx-vision] attached room frame to chat (~%dkB)", len(img_b64) // 1024)
+
         _notify_thinking(avatar_session, True)
-        completion = client.chat.completions.create(
-            model=model,
-            messages=messages,
-            stream=True,
-        )
+        try:
+            completion = client.chat.completions.create(
+                model=model,
+                messages=messages,
+                stream=True,
+            )
+        except Exception:
+            if not img_b64:
+                raise
+            # Pinned Basalt pack may be text-only — degrade gracefully.
+            logger.warning("[nyx-vision] vision request failed — retrying text-only")
+            messages[-1] = {'role': 'user', 'content': message}
+            completion = client.chat.completions.create(
+                model=model,
+                messages=messages,
+                stream=True,
+            )
 
         result = ""
         full_reply = ""
