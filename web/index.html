@@ -262,11 +262,12 @@
 </div>
 
 <script>
+// [NYX-FEAT] nyxchat-ctl lives on its own port — resolve immediately, don't wait on /version (r7 polish)
+const ctlCard = document.getElementById('ctlCard');
+if (ctlCard) ctlCard.href = location.protocol + '//' + location.hostname + ':8014/';
 // [NYXCHAT] release badge — same truth the startup banner and GitHub tag carry
 fetch('/version').then(r=>r.json()).then(d=>{
     const t=(d.data&&(d.data.tag||d.data.version))||'?';
-    const ctl=document.getElementById('ctlCard');   // [NYX-FEAT] nyxchat-ctl lives on its own port
-    if (ctl) ctl.href = location.protocol + '//' + location.hostname + ':8014/';
     const el=document.getElementById('buildTag');
     if(el) el.textContent='v'+String(t).replace(/^v/,'');
 }).catch(()=>{});
