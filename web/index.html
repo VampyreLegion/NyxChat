@@ -136,6 +136,15 @@
                 </div>
             </a>
         </div>
+        <div class="col-md-3">
+            <a id="ctlCard" href="#" class="quick-link" target="_blank">
+                <div class="glass-card p-3 text-center">
+                    <i class="bi bi-sliders fs-2" style="color: #4361ee;"></i>
+                    <div class="fw-bold mt-2">Server Control</div>
+                    <div class="small text-muted">Service · Health · Logs</div>
+                </div>
+            </a>
+        </div>
     </div>
 
     <div class="row">
@@ -256,6 +265,8 @@
 // [NYXCHAT] release badge — same truth the startup banner and GitHub tag carry
 fetch('/version').then(r=>r.json()).then(d=>{
     const t=(d.data&&(d.data.tag||d.data.version))||'?';
+    const ctl=document.getElementById('ctlCard');   // [NYX-FEAT] nyxchat-ctl lives on its own port
+    if (ctl) ctl.href = location.protocol + '//' + location.hostname + ':8014/';
     const el=document.getElementById('buildTag');
     if(el) el.textContent='v'+String(t).replace(/^v/,'');
 }).catch(()=>{});
