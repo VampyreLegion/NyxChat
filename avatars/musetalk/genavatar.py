@@ -29,7 +29,10 @@ def video2imgs(vid_path, save_path, ext='.png', cut_frame=10000000):
             break
         ret, frame = cap.read()
         if ret:
-            cv2.putText(frame, "LiveTalking", (10, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.3, (128,128,128), 1)
+            # [NYX] stamp disabled: it bakes into EVERY generated avatar frame
+            # at (10,20) forever, where the live NyxChat stamp also prints
+            # (r19). Future avatars air clean; existing ones keep the burn-in.
+            # cv2.putText(frame, "LiveTalking", (10, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.3, (128,128,128), 1)
             cv2.imwrite(f"{save_path}/{count:08d}.png", frame)
             count += 1
         else:

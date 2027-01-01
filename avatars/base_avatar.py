@@ -622,7 +622,10 @@ class BaseAvatar:
                 else:
                     combine_frame = current_frame
 
-            cv2.putText(combine_frame, "NyxChat", (10, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.3, (128,128,128), 1)
+            # top-right: the legacy "LiveTalking" stamp is BURNED INTO existing
+            # avatar frames at (10,20) (genavatar-era putText) — printing
+            # NyxChat there stacked both illegibly (r19 note)
+            cv2.putText(combine_frame, "NyxChat", (combine_frame.shape[1] - 92, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.3, (128,128,128), 1)
 
             # push video frames via the unified output interface
             self.output.push_video_frame(combine_frame)

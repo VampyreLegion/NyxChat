@@ -501,29 +501,36 @@ class MuseEyeRenderer:
         return img
 
     def _gaze(self, img, lm, gaze, mag, frame_idx=-1):
-        # [NYX-EYES v1.8.3] ONLY the iris+pupil disc travels; amplitude kept
-        # gentle (0.12*span at mag 0.5) — natural gaze is small.
-        amp = min(mag / 0.5, 1.0) * 0.12 * lm["span"]
+        # [NYX-EYES v1.8.7] Subtle HORIZONTAL-ONLY iris glance (r19 reviewer,
+        # authored after Legion's live screenshots of v1.8.6 artifacts).
+        # v1.8.6's radial scan annuli were UNMASKED, so every ring above/below
+        # the iris hit dark lashes and inflated iris_r to ~0.45*fiss_w (the
+        # whole eye) — the giant disc dragged a second black lash band onto the
+        # iris ("two eyelids") and the giant erase wiped the naturally shadowed
+        # eye corners into a bright wedge. Now:
+        #  - Trust MediaPipe's 5-point iris radius, hard-capped <= 0.27*fiss_w.
+        #  - VERTICALLY ERODED source mask so lash pixels can never enter the
+        #    shifted eyeball layer.
+        #  - Horizontal-only (dy = 0), gentle 0.08*span, clamped inside the
+        #    opening — the upper lid can never be pulled over the iris.
+        #  - Tight erase disc filled with SHADED per-row sclera (median, not
+        #    70th pct; samples strictly inside the opening, outside the rim).
+        amp = min(mag / 0.5, 1.0) * 0.08 * lm["span"]
         ux = float(gaze[0]) / max(mag, 1e-6)
-        uy = float(gaze[1]) / max(mag, 1e-6) * 0.6
-        lim = 0.25 * lm["span"]
+        raw_dx = ux * amp
         for grp, ic_key, ec_key in (("il", "il_c", "el_c"), ("ir", "ir_c", "er_c")):
             pts = lm[grp]
-            ic = lm.get(ic_key)
-            if ic is None:
-                ic = pts.mean(0)
-            # [NYX-EYES v1.8.5] shift RELATIVE TO THE PORTRAIT'S OWN iris
-            # (r17: adding the ec-ic re-centre the instant gmag crossed 0.06
-            # made the iris JUMP — that snap was the "second set of eyes").
-            dx, dy = ux * amp, uy * amp
-            dx = _clampf(dx, -lim, lim)
-            dy = _clampf(dy, -lim, lim)
             if grp == "il":
                 up_pts, low_pts = lm["ul"], lm["ll"]
             else:
                 up_pts, low_pts = lm["ur"], lm["lr"]
             pts_all = np.vstack([up_pts, low_pts])
-            pad = int(lim) + 8
+            fiss_w = float(pts_all[:, 0].max() - pts_all[:, 0].min())
+            lim = max(1.5, min(0.14 * lm["span"], 0.22 * fiss_w))
+            dx = _clampf(raw_dx, -lim, lim)
+            if abs(dx) < 0.25:
+                continue
+            pad = int(lim) + 6
             x0 = max(0, int(pts_all[:, 0].min()) - pad); y0 = max(0, int(pts_all[:, 1].min()) - pad)
             x1 = min(img.shape[1], int(pts_all[:, 0].max()) + pad + 1)
             y1 = min(img.shape[0], int(pts_all[:, 1].max()) + pad + 1)
@@ -531,112 +538,86 @@ class MuseEyeRenderer:
             if seg.size == 0 or y1 - y0 < 6 or x1 - x0 < 6:
                 continue
             H, W = y1 - y0, x1 - x0
-            # [NYX-EYES v1.8.6] Geometric iris disc from MediaPipe's 5 iris
-            # landmarks (468-472 / 473-477) instead of luma/chroma thresholding
-            # (r18: thresholds always miss mid-tone iris ring pixels and the
-            # limbal dark, and catchlights break connectedComponents — whatever
-            # the mask misses is NEVER erased from bg, leaving the static iris
-            # painted under the moved one = literal "two irises in one eye").
-            # Now the ENTIRE iris circle (incl. limbal ring) is erased with
-            # clean sclera sampled strictly OUTSIDE the disc (70th pct — lashes
-            # never darken it; no post-blur that drags lash pixels back), and
-            # the whole real iris disc travels as one unit. ap no longer
-            # over-erodes the iris rim; everything cached per frame_idx.
-            rk = ("geo", grp, frame_idx)
+            rk = ("geo7", grp, frame_idx)
             got = self._mask_cache.get(rk)
             if got is None:
                 poly = np.vstack([up_pts, low_pts[::-1]]).astype(np.int32) - np.int32([x0, y0])
                 ap_raw = np.zeros((H, W), np.float32)
                 cv2.fillPoly(ap_raw, [poly], 1.0)
-                ap = cv2.GaussianBlur(cv2.erode(ap_raw, np.ones((2, 2), np.uint8)),
-                                      (0, 0), 0.9)[..., None]
+                # Composite mask stays cleanly inside lids (lashes untouched).
+                ap_in = cv2.erode(ap_raw, np.ones((2, 2), np.uint8))
+                ap = cv2.GaussianBlur(ap_in, (0, 0), 0.8)[..., None]
+                # Source iris clip eroded VERTICALLY so upper/lower lash pixels
+                # can NEVER be copied into the shifted eyeball layer.
+                ap_src = cv2.erode(ap_in, np.ones((3, 1), np.uint8), iterations=1)
+
                 ox, oy = float(pts[0][0]) - x0, float(pts[0][1]) - y0
                 if len(pts) >= 5:
                     iris_r = float(np.mean(np.linalg.norm(pts[1:] - pts[0], axis=1)))
                 else:
-                    iris_r = 0.24 * float(pts_all[:, 0].max() - pts_all[:, 0].min())
-                iris_r = max(2.5, iris_r)
+                    iris_r = 0.22 * fiss_w
+                # Tight cap: no oversized discs wiping shadowed corners.
+                iris_r = max(2.5, min(iris_r + 0.5, 0.27 * fiss_w))
                 yy0, xx0 = np.mgrid[0:H, 0:W].astype(np.float32)
                 rr = np.sqrt((xx0 - ox) ** 2 + (yy0 - oy) ** 2)
-                # [NYX-EYES v1.8.6b] MediaPipe's 5-point ring tracks the INNER
-                # iris and under-measures a painted coloured iris — a fixed
-                # +2.5px erase still left the old ring as a crescent (audit
-                # r18.1). RADIAL SCAN from the landmark radius out to 45% of
-                # the fissure: keep expanding while the annulus is still dark
-                # or chromatically far from sclera — geometric disc, MEASURED
-                # extent.
+
+                # Moving iris disc (soft ~1.4px edge, clipped away from lashes).
+                move_r = iris_r + 0.4
+                iris_m = np.clip((move_r + 0.7 - rr) / 1.4, 0.0, 1.0) * ap_src
+
+                # Tight erase disc covering the real iris + limbal ring only.
+                erase_r = iris_r + 1.4
+                erase_a = (np.clip((erase_r + 0.8 - rr) / 1.6, 0.0, 1.0) * ap_in)[..., None]
+
                 gray_w = cv2.cvtColor(seg, cv2.COLOR_BGR2GRAY).astype(np.float32)
-                inap = gray_w[ap_raw > 0.5]
-                sclera = np.percentile(inap, 65) if inap.size else 180.0
-                litp = (ap_raw > 0.5) & (gray_w > 0.8 * sclera)
-                scl_med = (np.median(seg[litp], axis=0) if litp.sum() >= 4
-                           else np.array([200., 205., 210.], np.float32))
-                fiss_w = float(pts_all[:, 0].max() - pts_all[:, 0].min())
-                rmax = 0.45 * fiss_w
-                r_scan = iris_r
-                for rad in np.arange(max(2.0, iris_r - 1.0), rmax, 0.5):
-                    ann = (rr >= rad) & (rr < rad + 0.5)
-                    if ann.sum() == 0:
-                        break
-                    ring = seg[ann].astype(np.float32)
-                    dark_frac = float((gray_w[ann] < 0.78 * sclera).mean())
-                    chrom_frac = float((np.sqrt(((ring - scl_med) ** 2).sum(1))
-                                        > 0.55 * sclera).mean())
-                    if dark_frac > 0.45 or chrom_frac > 0.45:
-                        r_scan = rad
-                    elif rad > r_scan + 2.5 and rad > iris_r + 4.0:
-                        break
-                iris_r = min(max(iris_r, r_scan + 1.0), rmax)
-                # Tight feathered iris disc to MOVE (intersected with the RAW
-                # aperture so the full iris reaches the real lid margin, never
-                # clipped by an eroded mask).
-                move_r = iris_r + 0.8
-                iris_m = np.clip((move_r + 0.75 - rr) / 1.5, 0.0, 1.0) * ap_raw
-                # Erase disc: measured iris extent + margin, and the FILL is
-                # each row's OWN sclera interpolated horizontally from the
-                # bright sclera just left/right of the disc (row-by-row) —
-                # preserves the eye's natural vertical shading; a flat median
-                # fill reads as a painted patch (audit r18.1).
-                erase_r = iris_r + 1.5
-                erase_a = (np.clip((erase_r + 1.0 - rr) / 2.0, 0.0, 1.0) * ap_raw)[..., None]
+                scl_cand = (ap_in > 0.5) & (rr > erase_r + 0.5)
+                if scl_cand.sum() >= 6:
+                    # Median (not 70th pct) preserves natural SHADED sclera tone.
+                    scl_med = np.median(seg[scl_cand].astype(np.float32), axis=0)
+                    scl_luma = float(np.median(gray_w[scl_cand]))
+                else:
+                    scl_luma = float(np.median(gray_w[ap_in > 0.5])) if (ap_in > 0.5).any() else 170.0
+                    scl_med = np.array([scl_luma, scl_luma, scl_luma], np.float32)
+
                 fill = seg.astype(np.float32)
                 y0d = int(max(0, oy - erase_r - 2)); y1d = int(min(H, oy + erase_r + 3))
                 for yy in range(y0d, y1d):
-                    span = np.where(erase_a[yy, :, 0] > 0.5)[0]
+                    span = np.where(erase_a[yy, :, 0] > 0.05)[0]
                     if span.size == 0:
                         continue
                     lx, rx = int(span.min()), int(span.max())
-                    cl = cr = None
-                    # Sides must be CHROMATICALLY sclera (luma alone accepts
-                    # the pink caruncle and corner skin → beige "painted" fill)
                     def _ok_sclera(xt):
-                        if not (0 <= xt < W and ap_raw[yy, xt] > 0.5):
+                        if not (0 <= xt < W and ap_in[yy, xt] > 0.5):
                             return False
-                        if gray_w[yy, xt] <= 0.70 * sclera:
+                        if float(rr[yy, xt]) <= erase_r + 0.5:
+                            return False
+                        if gray_w[yy, xt] < 0.45 * scl_luma:
                             return False
                         c = seg[yy, xt].astype(np.float32)
-                        return float(np.sqrt(((c - scl_med) ** 2).sum())) < 0.35 * sclera
-                    for xt in range(lx - 1, max(-1, lx - 18), -1):
+                        return float(np.sqrt(((c - scl_med) ** 2).sum())) < max(65.0, 0.45 * scl_luma)
+                    cl = cr = None
+                    for xt in range(lx - 1, max(-1, lx - 12), -1):
                         if _ok_sclera(xt):
-                            cl = seg[yy, max(0, xt - 1):xt + 2].reshape(-1, 3).mean(0)
+                            cl = seg[yy, xt].astype(np.float32)
                             break
-                    for xt in range(rx + 1, min(W, rx + 18)):
+                    for xt in range(rx + 1, min(W, rx + 12)):
                         if _ok_sclera(xt):
-                            cr = seg[yy, xt - 1:min(W, xt + 2)].reshape(-1, 3).mean(0)
+                            cr = seg[yy, xt].astype(np.float32)
                             break
                     if cl is None and cr is None:
                         cl = cr = scl_med
                     elif cl is None:
-                        cl = cr
+                        cl = 0.7 * cr + 0.3 * scl_med
                     elif cr is None:
-                        cr = cl
-                    ramp = np.linspace(0.0, 1.0, rx - lx + 1)[:, None]
-                    fill[yy, lx:rx + 1] = np.outer(1 - ramp[:, 0], cl) + np.outer(ramp[:, 0], cr)
+                        cr = 0.7 * cl + 0.3 * scl_med
+                    ramp = np.linspace(0.0, 1.0, rx - lx + 1, dtype=np.float32)
+                    fill[yy, lx:rx + 1] = np.outer(1.0 - ramp, cl) + np.outer(ramp, cr)
                 bg = seg.astype(np.float32) * (1.0 - erase_a) + fill * erase_a
                 got = (ap, iris_m.astype(np.float32), bg.astype(np.float32))
                 self._mask_cache[rk] = got
+
             ap, iris_m, bg = got
-            M = np.float32([[1, 0, dx], [0, 1, dy]])
+            M = np.float32([[1, 0, dx], [0, 1, 0]])
             warped = cv2.warpAffine(seg, M, (W, H), borderMode=cv2.BORDER_REFLECT_101)
             mn = cv2.warpAffine(iris_m, M, (W, H))[..., None]
             eye_layer = warped.astype(np.float32) * mn + bg * (1.0 - mn)
