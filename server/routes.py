@@ -126,6 +126,25 @@ async def interrupt_talk(request):
         return json_error(str(e))
 
 
+async def get_framing(request):
+    """[NYX-FRAMING v1.6.1] GET /api/framing?avatar_id=nyx_mt -> bust framing or null."""
+    try:
+        from utils.safety import resolve_child_path
+        avatar_id = request.query.get('avatar_id', '') or ''
+        if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', avatar_id):
+            return json_ok(data=None)
+        path = resolve_child_path(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                               'data', 'avatars'),
+                                  os.path.join(avatar_id, 'framing.json'))
+        if path is None or not os.path.isfile(path):
+            return json_ok(data=None)
+        with open(path, 'r') as f:
+            return json_ok(data=json.load(f))
+    except Exception as e:
+        logger.exception('get_framing exception:')
+        return json_error(str(e))
+
+
 async def set_eyes(request):
     """[NYX-EYES v1.6.0] POST /set_eyes {sessionid, mode: off|procedural|camera}."""
     try:
@@ -392,6 +411,7 @@ def setup_routes(app):
     app.router.add_get("/api/presets", get_presets)   # [NYX-FEAT v1.4.0]
     app.router.add_post("/api/presets/reload", reload_presets)   # [NYX-FEAT v1.5.0]
     app.router.add_get("/api/records", list_records)
+    app.router.add_get("/api/framing", get_framing)   # [NYX-FRAMING v1.6.1]
     app.router.add_delete("/api/records/{sessionid}", delete_record)
     app.router.add_post("/human", human)
     app.router.add_post("/humanaudio", humanaudio)

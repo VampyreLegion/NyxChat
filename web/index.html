@@ -60,6 +60,14 @@
         .btn-outline-custom:hover { background: var(--primary); color: #fff; }
         .btn-outline-custom:active { transform: scale(0.97); }
         video { width: 100%; border-radius: 8px; background: #000; }
+        /* [NYX-FRAMING v1.6.1] 'portrait' = Nuance/Nuplex-style bust: 11:10 viewport,
+           video zoomed (k) and slid so crown keeps a margin and chin sits low. */
+        #videoWrap { position: relative; border-radius: 8px; overflow: hidden; background: #000; }
+        #videoWrap.portrait { aspect-ratio: var(--fr-ar, 11 / 10); }
+        #videoWrap.portrait > video { position: absolute; left: 0; top: 0; border-radius: 0;
+            width: calc(var(--fr-k, 1) * 100%); height: calc(var(--fr-k, 1) * 100% * var(--fr-ar, 1.1));
+            object-fit: fill; transform: translate(calc(var(--fr-x, 0) * -1%), calc(var(--fr-y, 0) * -1%)); }
+        .frame-mode:disabled { opacity: .4; cursor: not-allowed; }
         .session-badge { font-size: 0.75rem; padding: 4px 10px; border-radius: 20px; }
         .connected { background: #d1fae5; color: #065f46; }
         .disconnected { background: #fee2e2; color: #991b1b; }
@@ -106,6 +114,9 @@
         body.kiosk-mode #mainContainer { max-width: 100%; margin-top: 8px !important; padding: 0 12px; }
         body.kiosk-mode #leftCol { width: 100%; flex: 0 0 100%; max-width: 100%; }
         body.kiosk-mode #video { max-height: 70vh; width: 100%; object-fit: contain; background: #000; }
+        body.kiosk-mode #videoWrap { max-width: min(100%, calc(70vh * 1.1)); margin: 0 auto; }
+        body.kiosk-mode #videoWrap > video { max-height: none; }
+        body.kiosk-mode #videoWrap.portrait { max-width: calc(70vh * var(--fr-ar, 1.1)); margin: 0 auto; }
         body.kiosk-mode .subtitle-list { height: 150px; }
     </style>
 </head>
@@ -190,7 +201,11 @@
                     </div>
                     <div id="offerError" class="alert alert-danger mt-3" role="alert" style="display:none;"></div>
                     <div class="mt-3">
-                        <video id="video" autoplay playsinline muted controls></video>
+                        <div class="btn-group w-100 mb-2" role="group" id="frameModeGroup">
+                            <button type="button" class="btn-outline-custom btn-sm frame-mode" data-frame="full" title="Square full-frame view as rendered by the engine">Full Face</button>
+                            <button type="button" class="btn-outline-custom btn-sm frame-mode" data-frame="portrait" title="Nuance/Nuplex-style bust: 11:10 viewport, crown margin kept, chin low">Portrait</button>
+                        </div>
+                        <div id="videoWrap"><video id="video" autoplay playsinline muted controls></video></div>
                         <div id="rxLevelWrap" style="margin-top:6px;height:8px;width:100%;background:rgba(255,255,255,.08);border-radius:4px;overflow:hidden;display:none"><div id="rxLevel" style="height:100%;width:0%;background:#35e0c2;transition:width 60ms"></div></div>
                         <div id="rxInfo" style="font-size:11px;opacity:.6;margin-top:2px"></div>
                         <button class="btn-outline-custom btn-sm" id="btnMute" onclick="const a=document.getElementById('audio');a.muted=!a.muted;this.innerHTML=a.muted?'🔇 Unmute voice':'🔊 Mute voice';" style="margin-top:6px">🔊 Mute voice</button>
@@ -844,7 +859,55 @@ document.addEventListener('keyup', (e) => {
         }
     }
 });
-// --- [NYX-EYES v1.6.0] selectable eye mode: off | procedural (Alive) | camera (Follow Me) ---
+// --- [NYX-FRAMING v1.6.1] Full Face | Portrait (Nuance bust) display modes ---
+let _framing = null, _framingAv = null;
+async function loadFraming(avId) {
+    const btn = document.querySelector('.frame-mode[data-frame="portrait"]');
+    if (!avId) { _framing = null; if (btn) btn.disabled = true; return; }
+    try {
+        const r = await fetch('/api/framing?avatar_id=' + encodeURIComponent(avId));
+        const d = await r.json();
+        _framing = (d.code === 0) ? d.data : null;
+    } catch (e) { _framing = null; }
+    _framingAv = avId;
+    if (btn) btn.disabled = !_framing;
+    if (!_framing && savedFrameMode() === 'portrait') localStorage.setItem('nyx_frame_mode', 'full');
+    applyFrameMode();
+}
+function savedFrameMode() { return localStorage.getItem('nyx_frame_mode') || 'full'; }
+function applyFrameMode() {
+    const wrap = document.getElementById('videoWrap');
+    if (!wrap) return;
+    let mode = savedFrameMode();
+    if (mode === 'portrait' && !_framing) mode = 'full';
+    if (mode === 'portrait') {
+        wrap.classList.add('portrait');
+        wrap.style.setProperty('--fr-ar', String(_framing.ar || 1.1));
+        wrap.style.setProperty('--fr-k', String(_framing.k || 1));
+        wrap.style.setProperty('--fr-x', String(_framing.x_pct || 0));
+        wrap.style.setProperty('--fr-y', String(_framing.y_pct || 0));
+    } else {
+        wrap.classList.remove('portrait');
+    }
+    document.querySelectorAll('.frame-mode').forEach(b => {
+        const on = b.dataset.frame === mode;
+        b.classList.toggle('btn-primary-custom', on);
+        b.classList.toggle('btn-outline-custom', !on);
+    });
+}
+document.querySelectorAll('.frame-mode').forEach(b => b.addEventListener('click', () => {
+    if (b.dataset.frame === 'portrait' && !_framing) {
+        showToast('No portrait framing for this avatar — run ops/gen_avatar_framing.py ' + (_framingAv || ''), 'warning');
+        return;
+    }
+    localStorage.setItem('nyx_frame_mode', b.dataset.frame);
+    applyFrameMode();
+}));
+document.getElementById('offerAvatar').addEventListener('change', () =>
+    loadFraming(document.getElementById('offerAvatar').value.trim()));
+loadFraming(document.getElementById('offerAvatar').value.trim());
+
+// --- [NYX-EYES v1.6.0] selectable eye mode: off | procedural (Alive) | follow me (camera) ---
 function setEyeMode(mode) {
     if (!sessionid) { showToast('Connect first — eye mode is per session.', 'warning'); return; }
     markEyeMode(mode);
