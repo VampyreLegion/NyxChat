@@ -90,6 +90,7 @@
         .thinking-badge.active { display: inline-flex; }
         .thinking-dot { width: 8px; height: 8px; border-radius: 50%; background: #14b8a6; animation: nyxPulse 1s infinite ease-in-out; }
         @keyframes nyxPulse { 0%, 100% { opacity: .25; transform: scale(.85); } 50% { opacity: 1; transform: scale(1.1); } }
+        #btnMic.listening { background: #dc2626; border-color: #dc2626; color: #fff; }
     </style>
 </head>
 <body>
@@ -205,6 +206,7 @@
                         </div>
                         <button class="btn-primary-custom btn-sm ms-auto" onclick="sendText()"><i class="bi bi-send"></i> Send</button>
                         <button class="btn-outline-custom btn-sm" onclick="interrupt()"><i class="bi bi-stop-circle"></i> Interrupt</button>
+                        <button class="btn-outline-custom btn-sm" id="btnMic" onclick="toggleMic()" title="Talk with microphone"><i class="bi bi-mic"></i></button>
                         <button class="btn-outline-custom btn-sm" onclick="clearChat()" title="Clear chat memory"><i class="bi bi-trash"></i></button>
                     </div>
                 </div>
@@ -419,6 +421,7 @@ function stop() {
     if (pc) { pc.close(); pc = null; }
     window.__rxan = null;                    // [NYX-LEAK] same cleanup as disconnect path
     clearInterval(window.__rxInterval);
+    stopMic();
     setThinking(false);
     updateStatus(false);
     setSessionId(null);
@@ -507,6 +510,82 @@ function interrupt() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ sessionid: String(sessionid) }),
     }).then(r => r.json()).then(d => console.log('interrupt:', d));
+}
+
+// --- Browser Mic / Voice Input (Web Speech API) ---
+// NOTE: Chrome/Edge route SpeechRecognition through the browser vendor's cloud
+// (phone-home) and need HTTPS or localhost for mic permission. For strictly-local
+// dictation, wire a Whisper endpoint here instead. [NYX-FEAT r6]
+let micRec = null;
+let micActive = false;
+
+function stopMic() {
+    micActive = false;
+    const btn = document.getElementById('btnMic');
+    if (btn) {
+        btn.classList.remove('listening');
+        btn.innerHTML = '<i class="bi bi-mic"></i>';
+    }
+    if (micRec) {
+        try { micRec.stop(); } catch (e) {}
+    }
+}
+
+function toggleMic() {
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRec) {
+        return alert('Voice input requires a browser with SpeechRecognition support (e.g. Chrome or Edge).');
+    }
+    if (!sessionid) return alert('Please connect WebRTC first');
+    if (micActive) {
+        stopMic();
+        return;
+    }
+
+    if (!micRec) {
+        micRec = new SpeechRec();
+        micRec.lang = 'en-US';
+        micRec.interimResults = true;
+        micRec.continuous = false;
+
+        micRec.onresult = (evt) => {
+            let transcript = '';
+            let isFinal = false;
+            for (let i = evt.resultIndex; i < evt.results.length; i++) {
+                transcript += evt.results[i][0].transcript;
+                if (evt.results[i].isFinal) isFinal = true;
+            }
+            document.getElementById('txtMessage').value = transcript.trim();
+            if (isFinal && transcript.trim()) {
+                // Speaking into the mic always means conversation
+                document.getElementById('txtType').value = 'chat';
+                stopMic();
+                sendText();
+            }
+        };
+        micRec.onerror = (evt) => {
+            console.warn('mic error:', evt.error);
+            stopMic();
+        };
+        micRec.onend = () => stopMic();
+    }
+
+    // Interrupt Nyx if she is mid-sentence when you start talking
+    if (document.getElementById('txtInterrupt').checked) {
+        interrupt();
+    }
+    try {
+        micRec.start();
+        micActive = true;
+        const btn = document.getElementById('btnMic');
+        if (btn) {
+            btn.classList.add('listening');
+            btn.innerHTML = '<i class="bi bi-mic-fill"></i>';
+        }
+    } catch (e) {
+        console.warn('mic start failed:', e);
+        stopMic();
+    }
 }
 
 function clearChat() {   // [NYX-FEAT] wipe this session's LLM memory

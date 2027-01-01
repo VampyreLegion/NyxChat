@@ -243,7 +243,7 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if not self._allowed():
-            self._send(403, {"error": "origin not allowed"})
+            return self._send(403, {"error": "origin not allowed"})  # [NYX-HARD r6] without return, systemctl ran anyway
         if not self._samesite():
             return self._send(403, {"error": "cross-site POST blocked"})
         if self.path in ("/api/start", "/api/stop", "/api/restart"):   # [NYX-FEAT] restart added

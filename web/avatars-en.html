@@ -444,10 +444,10 @@
             }).join('');
             // [NYX-SEC r5] data-avatar + listeners: no id ever re-enters a JS-string position
             grid.querySelectorAll('[data-avatar-action]').forEach(btn => btn.addEventListener('click', () => {
-                const id = btn.dataset.avatar, act = btn.dataset.avatarAction;
-                if (act === 'use') useAvatar(id);
-                else if (act === 'edit') openEdit(id);
-                else if (act === 'remove') removeAvatar(id);
+                const enc = encodeURIComponent(btn.dataset.avatar), act = btn.dataset.avatarAction;  // [NYX-FIX r6] handlers expect URL-encoded ids
+                if (act === 'use') useAvatar(enc);
+                else if (act === 'edit') openEdit(enc);
+                else if (act === 'remove') removeAvatar(enc);
             }));
         }
 

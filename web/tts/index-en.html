@@ -717,7 +717,7 @@
                     const resp = await fetch(`${baseUrl}/v1/audio/voices`);
                     if (!resp.ok) {
                         const errText = await resp.text();
-                        throw new Error(`${escapeHtml(resp.status)} ${escapeHtml(resp.statusText)}: ${errText}`);
+                        throw new Error(`${resp.status} ${resp.statusText}: ${errText}`);   // [NYX-FIX r6] escape happens at showToast; escaping here too showed &amp;amp;
                     }
 
                     const data = await resp.json();
@@ -1056,7 +1056,7 @@
                         await refreshVoices();
                     } else {
                         const errText = await resp.text();
-                        let errMsg = `${escapeHtml(resp.status)} ${escapeHtml(resp.statusText)}`;
+                        let errMsg = `${resp.status} ${resp.statusText}`;
                         try {
                             const errJson = JSON.parse(errText);
                             errMsg = errJson.detail || errJson.message || errMsg;
@@ -1136,7 +1136,7 @@
 
                     if (!resp.ok) {
                         const errText = await resp.text();
-                        let errMsg = `${escapeHtml(resp.status)} ${escapeHtml(resp.statusText)}`;
+                        let errMsg = `${resp.status} ${resp.statusText}`;
                         try {
                             const errJson = JSON.parse(errText);
                             errMsg = errJson.detail || errJson.message || errMsg;
