@@ -158,3 +158,8 @@ report.update({
 with open("/tmp/ditto_avatar_check/report.json", "w") as f:
     json.dump(report, f, indent=2)
 print(json.dumps(report, indent=2))
+# Ditto/ONNX keep native threads alive by design; normal interpreter teardown
+# GCs their sessions mid-flight and SIGABRTs ("terminate called without an
+# active exception"). Report is flushed and on disk — exit hard and clean.
+sys.stdout.flush(); sys.stderr.flush()
+os._exit(0)
