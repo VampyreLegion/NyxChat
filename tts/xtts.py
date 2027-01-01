@@ -28,8 +28,9 @@ class XTTS(BaseTTS):
         )
 
     def get_speaker(self,ref_audio,server_url):
-        files = {"wav_file": ("reference.wav", open(ref_audio, "rb"))}
-        response = requests.post(f"{server_url}/clone_speaker", files=files)
+        with open(ref_audio, "rb") as f:   # [NYX-HARD r3] no leaked file handle
+            files = {"wav_file": ("reference.wav", f)}
+            response = requests.post(f"{server_url}/clone_speaker", files=files, timeout=30)
         return response.json()
 
     def xtts(self,text, speaker, language, server_url, stream_chunk_size) -> Iterator[bytes]:
@@ -42,6 +43,7 @@ class XTTS(BaseTTS):
                 f"{server_url}/tts_stream",
                 json=speaker,
                 stream=True,
+                timeout=(10, 120),   # [NYX-HARD r3] never hang the TTS thread
             )
             end = time.perf_counter()
             logger.info(f"xtts Time to make POST: {end-start}s")

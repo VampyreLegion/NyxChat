@@ -49,6 +49,7 @@ class SovitsTTS(BaseTTS):
                 f"{server_url}/tts",
                 json=req,
                 stream=True,
+                timeout=(10, 120),   # [NYX-HARD r3] never hang the TTS thread
             )
             end = time.perf_counter()
             logger.info(f"gpt_sovits Time to make POST: {end-start}s")

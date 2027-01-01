@@ -778,7 +778,7 @@
                                     <td><span class="badge-preset">Preset</span></td>
                                     <td><span class="text-muted small">—</span></td>
                                     <td>
-                                        <button class="btn btn-sm btn-outline-custom py-0 px-2" onclick="selectVoice('${escapeHtml(v)}')" title="Use this voice">
+                                        <button class="btn btn-sm btn-outline-custom py-0 px-2 btn-select-voice" data-voice="${escapeHtml(v)}" title="Use this voice">
                                             <i class="bi bi-check2"></i>
                                         </button>
                                     </td>
@@ -797,10 +797,10 @@
                                         ${created ? `<br><span class="param-hint">${created}</span>` : ''}
                                     </td>
                                     <td>
-                                        <button class="btn btn-sm btn-outline-custom py-0 px-2" onclick="selectVoice('${escapeHtml(v.name)}')" title="Use this voice">
+                                        <button class="btn btn-sm btn-outline-custom py-0 px-2 btn-select-voice" data-voice="${escapeHtml(v.name)}" title="Use this voice">
                                             <i class="bi bi-check2"></i>
                                         </button>
-                                        <button class="btn btn-sm text-danger py-0 px-1" onclick="deleteVoice('${escapeHtml(v.name)}')" title="Delete this voice">
+                                        <button class="btn btn-sm text-danger py-0 px-1 btn-delete-voice" data-voice="${escapeHtml(v.name)}" title="Delete this voice">
                                             <i class="bi bi-trash3"></i>
                                         </button>
                                     </td>
@@ -809,6 +809,14 @@
 
                 html += '</tbody></table>';
                 container.innerHTML = html;
+                // [NYX-SEC r3] data-voice + listeners: &#39; in an attribute is
+                // HTML-decoded before JS parses it — inline onclick('...') broke on apostrophes
+                container.querySelectorAll('[data-voice]').forEach(btn => {
+                    btn.addEventListener('click', () => {
+                        if (btn.classList.contains('btn-delete-voice')) deleteVoice(btn.dataset.voice);
+                        else selectVoice(btn.dataset.voice);
+                    });
+                });
             }
 
             function populateVoiceSelect(data) {

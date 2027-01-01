@@ -491,14 +491,24 @@
         }
 
         // 渲染历史记录
+        function escapeHtml(s) {
+            return String(s ?? '').replace(/[&<>"']/g, ch => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+            })[ch]);
+        }
+
         function renderHistory() {
             const container = document.getElementById('historyList');
             container.innerHTML = speakingHistory.map(item => `
-                <div class="history-item" onclick="replayFromHistory('${item.text}')">
-                    <div class="time">${item.time}</div>
-                    <div class="text">${item.text}</div>
+                <div class="history-item" data-history-text="${escapeHtml(item.text)}">
+                    <div class="time">${escapeHtml(item.time)}</div>
+                    <div class="text">${escapeHtml(item.text)}</div>
                 </div>
             `).join('');
+            // [NYX-SEC r3] delegated listener — raw text never re-enters JS-string position
+            container.querySelectorAll('[data-history-text]').forEach(el => {
+                el.addEventListener('click', () => replayFromHistory(el.dataset.historyText));
+            });
         }
 
         // 从历史重播

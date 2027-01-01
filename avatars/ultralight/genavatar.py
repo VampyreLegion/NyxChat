@@ -1,4 +1,5 @@
 import argparse
+import shutil
 import os
 import cv2
 import torch
@@ -92,4 +93,4 @@ if __name__ == "__main__":
     print(f"写入数据到坐标文件:{coords_path}")
     with open(coords_path, 'wb') as f:
         pickle.dump(coord_list, f)
-    os.system(f"cp {args.checkpoint} {pth_path}")
+    shutil.copy2(args.checkpoint, pth_path)   # [NYX-HARD r3] no shell

@@ -57,7 +57,8 @@ class MelASR(BaseASR):
             start_idx = int(left + i * mel_idx_multiplier)
             #print(start_idx)
             if start_idx + mel_step_size > len(mel[0]):
-                mel_chunks.append(mel[:, len(mel[0]) - mel_step_size:])
+                # [NYX-HARD r3] clamp: negative start when audio shorter than one mel step
+                mel_chunks.append(mel[:, max(0, len(mel[0]) - mel_step_size):])
             else:
                 mel_chunks.append(mel[:, start_idx : start_idx + mel_step_size])
             i += 1

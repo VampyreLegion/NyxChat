@@ -30,7 +30,8 @@ einops
 
 transformers #==4.46.2
 edge_tts
-flask
+requests
+aiohttp
 #flask_sockets
 opencv-python-headless
 aiortc

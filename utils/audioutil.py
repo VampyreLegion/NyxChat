@@ -19,9 +19,11 @@ def change_channels(audio, current_channels, target_channels):
     return new_audio, target_channels
 
 def change_bit_depth(audio, current_depth, target_depth):
-    # 使用numpy库的astype函数改变位长
-    new_audio = audio.astype(np.int16)
-    new_audio *= 2 ** (target_depth - current_depth)
+    # [NYX-HARD r3] honour target_depth (was hardcoded np.int16)
+    dtype = {8: np.uint8, 16: np.int16, 24: np.int32, 32: np.int32}.get(target_depth, np.int16)
+    new_audio = audio.astype(dtype)
+    if target_depth != current_depth:
+        new_audio *= 2 ** (target_depth - current_depth)
     return new_audio, target_depth
 
 def save_audio_file(audio, sample_rate, file_path):

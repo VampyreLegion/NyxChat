@@ -20,6 +20,8 @@ def read_imgs(img_list):
         futures = {executor.submit(load_image, idx, img_path): idx for idx, img_path in enumerate(img_list)}
         for future in tqdm(as_completed(futures), total=len(img_list)):
             idx, img = future.result()
+            if img is None:   # [NYX-HARD r3] fail loudly at load, not None-during-blend
+                raise ValueError(f"read_imgs: cv2.imread failed on {img_list[idx]}")
             frames[idx] = img
     return frames
 

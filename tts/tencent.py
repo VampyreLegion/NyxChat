@@ -90,7 +90,8 @@ class TencentTTS(BaseTTS):
         url = _PROTOCOL + _HOST + _PATH
         try:
             res = requests.post(url, headers=headers,
-                          data=json.dumps(params), stream=True)
+                          data=json.dumps(params), stream=True,
+                          timeout=(10, 120))   # [NYX-HARD r3]
             
             end = time.perf_counter()
             logger.info(f"tencent Time to make POST: {end-start}s")

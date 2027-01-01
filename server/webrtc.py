@@ -110,8 +110,8 @@ class PlayerStreamTrack(MediaStreamTrack):
 
     async def recv(self) -> Union[Frame, Packet]:
         # frame = self.frames[self.counter % 30]            
-        if self._player is None or self._player.readyState != "live":
-            raise Exception("Track stopped")   # [NYX-HARD r2] no recv after stop
+        if self._player is None or self.readyState != "live":
+            raise Exception("Track stopped")   # [NYX-HARD r3] readyState lives on the TRACK, not the player
         self._player._start(self)
         # if self.kind == 'video':
         #     frame = await self._queue.get()

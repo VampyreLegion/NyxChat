@@ -1,5 +1,5 @@
 [Unit]
-Description=NyxChat launch-panel control switch (:8012)
+Description=NyxChat launch-panel control switch (:8014)
 After=network-online.target
 
 [Service]
