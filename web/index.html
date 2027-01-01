@@ -660,6 +660,7 @@ function toggleRecord() {
             btn.className = 'btn-outline-custom btn-sm';
             btn.innerHTML = '<i class="bi bi-record-circle"></i> Start Recording';
             document.getElementById('btnDownload').disabled = false;
+            setTimeout(loadRecords, 2500);   // [NYX-FEAT v1.4.1] gallery refresh after ffmpeg muxes the file
         }
     });
 }
