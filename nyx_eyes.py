@@ -495,56 +495,102 @@ class MuseEyeRenderer:
         return img
 
     def _gaze(self, img, lm, gaze, mag):
-        # [NYX-EYES v1.7.1] amp was double-damped (gaze mag ~0.2 multiplied a
-        # second time) giving ~1 px — Legion: "a little more". Now a gaze of
-        # ~0.35 (a normal saccade) reaches full deflection 0.22*span.
-        amp = min(mag / 0.35, 1.0) * 0.22 * lm["span"]
+        # [NYX-EYES v1.8.3] ONLY the iris+pupil disc travels. v1.8.2 translated
+        # the whole eye segment inside an aperture mask — that dragged lashes,
+        # tear-duct and the OLD iris along (Legion: "two irises, moving lids,
+        # too much eye movement"). Now: sclera stays, a feathered iris disc is
+        # sampled from the shifted segment and painted over the original iris
+        # position too (r >= iris_r + |shift|) so no second iris can show.
+        # Amplitude halved vs v1.7.1 (0.12*span at mag 0.5) — natural gaze is
+        # small; big sweeps look manic.
+        amp = min(mag / 0.5, 1.0) * 0.12 * lm["span"]
         ux = float(gaze[0]) / max(mag, 1e-6)
         uy = float(gaze[1]) / max(mag, 1e-6) * 0.6
+        lim = 0.25 * lm["span"]
         for grp, ic_key, ec_key in (("il", "il_c", "el_c"), ("ir", "ir_c", "er_c")):
             pts = lm[grp]
             ic, ec = lm.get(ic_key), lm.get(ec_key)
             if ic is None or ec is None:
                 dx, dy = ux * amp, uy * amp              # legacy bake: shared shift
+                ic = pts.mean(0)
             else:
                 dx = (ec[0] + ux * amp) - ic[0]          # re-centre + gaze
                 dy = (ec[1] + uy * amp) - ic[1]
-            # [NYX-EYES r14] cap the shift: a noisy landmark bake must not be
-            # able to smear BORDER_REPLICATE stripes across the whole eye patch.
-            lim = 0.4 * lm["span"]
             dx = _clampf(dx, -lim, lim)
             dy = _clampf(dy, -lim, lim)
-            # [NYX-EYES v1.8.2] ANATOMY: the eyeball (sclera+iris) slides
-            # INSIDE the eye aperture; lids are not attached to it and must
-            # stay put (they only move for blinks). Translate a generous
-            # segment, but blend ONLY inside a feathered aperture polygon
-            # built from the lid contours — iris clipping at the lid margin
-            # is then physically correct, and no skin ever translates.
             if grp == "il":
                 up_pts, low_pts = lm["ul"], lm["ll"]
             else:
                 up_pts, low_pts = lm["ur"], lm["lr"]
             pts_all = np.vstack([up_pts, low_pts])
-            m = int(lim) + 4
-            x0 = max(0, int(pts_all[:, 0].min()) - m); y0 = max(0, int(pts_all[:, 1].min()) - m)
-            x1 = min(img.shape[1], int(pts_all[:, 0].max()) + m + 1)
-            y1 = min(img.shape[0], int(pts_all[:, 1].max()) + m + 1)
+            pad = int(lim) + 8
+            x0 = max(0, int(pts_all[:, 0].min()) - pad); y0 = max(0, int(pts_all[:, 1].min()) - pad)
+            x1 = min(img.shape[1], int(pts_all[:, 0].max()) + pad + 1)
+            y1 = min(img.shape[0], int(pts_all[:, 1].max()) + pad + 1)
             seg = img[y0:y1, x0:x1]
-            if seg.size == 0 or y1 - y0 < 6 or x1 - x0 < 6:
+            if seg.size == 0 or y1 - y0 < 6 or x1 - y0 < 0 or x1 - x0 < 6:
                 continue
-            M = np.float32([[1, 0, dx], [0, 1, dy]])
-            warped = cv2.warpAffine(seg, M, (x1 - x0, y1 - y0),
-                                    borderMode=cv2.BORDER_REFLECT_101)
-            key = (grp, x0, y0, x1, y1)   # exact geometry: landmarks drift per frame
-            mask = self._mask_cache.get(key)
-            if mask is None:
+            H, W = y1 - y0, x1 - x0
+            # aperture mask (feathered): everything outside stays pixel-identical
+            ap = self._mask_cache.get(("ap", grp, x0, y0, x1, y1))
+            if ap is None:
                 poly = np.vstack([up_pts, low_pts[::-1]]).astype(np.int32) - np.int32([x0, y0])
-                mask = np.zeros((y1 - y0, x1 - x0), np.float32)
-                cv2.fillPoly(mask, [poly], 1.0)
-                mask = cv2.erode(mask, np.ones((3, 3), np.uint8))
-                mask = cv2.GaussianBlur(mask, (0, 0), 1.2)[..., None]
-                self._mask_cache[key] = mask
-            img[y0:y1, x0:x1] = (warped * mask + seg.astype(np.float32) * (1.0 - mask)).astype(np.uint8)
+                ap = np.zeros((H, W), np.float32)
+                cv2.fillPoly(ap, [poly], 1.0)
+                ap = cv2.erode(ap, np.ones((3, 3), np.uint8))
+                ap = cv2.GaussianBlur(ap, (0, 0), 1.0)[..., None]
+                self._mask_cache[("ap", grp, x0, y0, x1, y1)] = ap
+            # shifted copy — the iris disc will be cut from THIS
+            M = np.float32([[1, 0, dx], [0, 1, dy]])
+            warped = cv2.warpAffine(seg, M, (W, H), borderMode=cv2.BORDER_REFLECT_101)
+            # [NYX-EYES v1.8.3c] iris BY MASK, not by disc: dark pixels inside
+            # the aperture and connected to the pupil form the iris; its old
+            # position is INPAINTED to clean sclera, and the real iris pixels
+            # (shape, limbal ring, catchlight included) are pasted at the new
+            # spot. No rectangular/disc sample of the segment is ever pasted,
+            # so lashes and tear-duct can never be dragged or duplicated.
+            ox, oy = float(ic[0]) - x0, float(ic[1]) - y0
+            rk = ("irism", grp, x0, y0, x1, y1)
+            got = self._mask_cache.get(rk)
+            if got is None:
+                gray_w = cv2.cvtColor(seg, cv2.COLOR_BGR2GRAY).astype(np.float32)
+                inap = gray_w[ap[..., 0] > 0.5]
+                sclera = np.percentile(inap, 65) if inap.size else 180.0
+                fiss_w = float(pts_all[:, 0].max() - pts_all[:, 0].min())
+                yy0, xx0 = np.mgrid[0:H, 0:W].astype(np.float32)
+                rr = np.sqrt((xx0 - ox) ** 2 + (yy0 - oy) ** 2)
+                dark = (gray_w < 0.58 * sclera) & (ap[..., 0] > 0.5) & (rr <= 0.48 * fiss_w)
+                num, lab = cv2.connectedComponents(dark.astype(np.uint8))
+                lb = int(lab[int(np.clip(oy, 0, H - 1)), int(np.clip(ox, 0, W - 1))])
+                iris_m = (((lab == lb) if lb > 0 else dark).astype(np.uint8)) * 255
+                k3 = np.ones((3, 3), np.uint8)
+                # OPEN snaps off thin lash-shadow bridges glued to the iris rim
+                # (left eye's lower-lid makeup shadow kept riding along as a
+                # dark blob); CLOSE fills pupil/iris texture holes; DILATE 1px
+                # restores the limbal ring the open shaved away.
+                iris_m = cv2.morphologyEx(iris_m, cv2.MORPH_OPEN, k3)
+                iris_m = cv2.morphologyEx(iris_m, cv2.MORPH_CLOSE, k3)
+                iris_m = cv2.dilate(iris_m, k3)
+                # Old-iris fill: TELEA inpaint is BOUNDARY-driven, and this
+                # eye's boundary includes dark lash/lid-shadow pixels — it
+                # diffused a grey "ghost pupil" into the fill (Legion/audit:
+                # dark remnant at old position). Fill instead with THIS eye's
+                # own sclera colour (median of bright aperture pixels), then
+                # edge-smooth so the patch has no hard ring.
+                lit = (ap[..., 0] > 0.5) & (gray_w > 0.8 * sclera)
+                med = np.median(seg[lit], axis=0) if lit.sum() > 8 else np.array([200., 205., 210.])
+                bg = seg.astype(np.float32)
+                m3 = iris_m > 0
+                bg[m3] = med
+                bg = cv2.GaussianBlur(bg, (0, 0), 3.0)
+                got = (iris_m, bg)
+                self._mask_cache[rk] = got
+            iris_m, bg = got
+            mn = cv2.warpAffine(iris_m, M, (W, H))
+            mn = cv2.GaussianBlur(mn, (0, 0), 0.6)[..., None].astype(np.float32) / 255.0
+            eye_layer = warped * mn + bg * (1.0 - mn)
+            img[y0:y1, x0:x1] = (eye_layer * ap
+                                 + seg.astype(np.float32) * (1.0 - ap)).astype(np.uint8)
         return img
 
 

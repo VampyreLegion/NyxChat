@@ -182,6 +182,20 @@ class MuseReal(BaseAvatar):
         x1, y1, x2, y2 = bbox
 
         res_frame = cv2.resize(pred_frame.astype(np.uint8),(x2-x1,y2-y1))
+        # [NYX-LIPC] LIP/TONE CONSISTENCY: MuseTalk's synthesised mouth lands
+        # lighter/pinker than the portrait's deep red lips, so when speech ends
+        # and the raw idle loop resumes the mouth visibly jumps pink -> dark
+        # red (Legion). Match the generated crop's per-channel colour stats to
+        # the ORIGINAL crop it is about to cover (Reinhard) — generated mouth
+        # now agrees with the still, in both directions, at every transition.
+        try:
+            tgt = ori_frame[y1:y2, x1:x2].astype(np.float32)
+            src = res_frame.astype(np.float32)
+            sm, ss = src.reshape(-1, 3).mean(0), src.reshape(-1, 3).std(0)
+            tm, ts = tgt.reshape(-1, 3).mean(0), tgt.reshape(-1, 3).std(0)
+            res_frame = np.clip((src - sm) * (ts / (ss + 1e-6)) + tm, 0, 255).astype(np.uint8)
+        except Exception as e:
+            logger.debug(f"[nyx-lipc] colour match skipped: {e}")
         mask = self.mask_list_cycle[idx]
         mask_crop_box = self.mask_coords_list_cycle[idx]
 
