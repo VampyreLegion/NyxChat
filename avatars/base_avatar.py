@@ -191,6 +191,33 @@ class BaseAvatar:
         with self._chat_lock:
             self.chat_history.clear()
 
+    # ---- [NYX-EYES v1.6.0] selectable eye behaviour (off|procedural|camera) --
+    def set_eye_mode(self, mode: str):
+        from nyx_eyes import EyeBrain, MODES
+        if mode not in MODES:
+            raise ValueError(f"unknown eye mode {mode!r}")
+        brain = getattr(self, "eye_brain", None)
+        if brain is None:
+            brain = self.eye_brain = EyeBrain(mode=mode)
+        else:
+            brain.set_mode(mode)
+        # MuseTalk: bake/refresh when first needed lazily in paste_back; nothing here.
+        # Ditto: (re)start the ctrl thread unless brain is off.
+        if hasattr(self, "sdk") and self.sdk is not None:
+            ctrl = getattr(self, "eye_ctrl", None)
+            if mode == "off":
+                if ctrl is not None:
+                    ctrl.close()
+                    self.eye_ctrl = None
+            elif ctrl is None:
+                from nyx_eyes import DittoEyeController
+                self.eye_ctrl = DittoEyeController(self.sdk, brain, lambda: self._frame_k)
+        return mode
+
+    def get_eye_mode(self):
+        brain = getattr(self, "eye_brain", None)
+        return brain.mode if brain is not None else "off"
+
     def flush_talk(self):
         self.interrupt_gen += 1   # [NYX-HARD r4] invalidate any in-flight LLM stream
         if hasattr(self, 'tts') and hasattr(self.tts, 'flush_talk'):

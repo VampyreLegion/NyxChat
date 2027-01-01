@@ -363,6 +363,15 @@ class DittoReal(BaseAvatar):
         tmp_out = f"/tmp/nyxchat_ditto_{self.sessionid}.mp4"
         self.sdk.setup(self.avatar["source_path"], tmp_out, **SETUP_KWARGS)
         self.sdk.writer = _FrameSink(self._on_frame)
+        # [NYX-EYES v1.6.0] gaze-follow / soft head sway via overall_ctrl_info
+        if getattr(self, "eye_brain", None) is not None and self.eye_brain.mode != "off":
+            try:
+                from nyx_eyes import DittoEyeController
+                self.eye_ctrl = DittoEyeController(
+                    self.sdk, self.eye_brain, lambda: self._frame_k)
+                logger.info("[nyx-eyes] Ditto eye controller active (mode=%s)", self.eye_brain.mode)
+            except Exception as e:
+                logger.warning(f"[nyx-eyes] ditto ctrl wiring failed: {e}")
         logger.info(f"[NYX-DITTO] SDK ready in {time.perf_counter()-t0:.1f}s "
                     f"(align_offset={self.align_offset})")
 

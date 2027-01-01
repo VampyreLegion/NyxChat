@@ -126,6 +126,24 @@ async def interrupt_talk(request):
         return json_error(str(e))
 
 
+async def set_eyes(request):
+    """[NYX-EYES v1.6.0] POST /set_eyes {sessionid, mode: off|procedural|camera}."""
+    try:
+        params = await request.json()
+        sessionid = params.get('sessionid', '')
+        mode = (params.get('mode') or '').strip().lower()
+        avatar_session = get_session(request, sessionid)
+        if avatar_session is None:
+            return json_error("session not found")
+        current = avatar_session.set_eye_mode(mode)
+        return json_ok(data={"mode": current})
+    except ValueError as e:
+        return json_error(str(e))
+    except Exception as e:
+        logger.exception('set_eyes exception:')
+        return json_error(str(e))
+
+
 async def clear_chat(request):
     """[NYX-FEAT] Clear multi-turn LLM conversation history for a session."""
     try:
@@ -381,6 +399,7 @@ def setup_routes(app):
     app.router.add_post("/record", record)
     app.router.add_post("/interrupt_talk", interrupt_talk)
     app.router.add_post("/chat/clear", clear_chat)   # [NYX-FEAT]
+    app.router.add_post("/set_eyes", set_eyes)   # [NYX-EYES v1.6.0]
     app.router.add_post("/is_speaking", is_speaking)
     app.router.add_get("/api/admin/config", admin_config)
     app.router.add_get("/api/admin/sessions", admin_sessions)

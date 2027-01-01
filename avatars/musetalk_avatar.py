@@ -164,5 +164,16 @@ class MuseReal(BaseAvatar):
         mask_crop_box = self.mask_coords_list_cycle[idx]
 
         combine_frame = get_image_blending(ori_frame,res_frame,bbox,mask,mask_crop_box)
+        # [NYX-EYES v1.6.0] eyes are OUTSIDE MuseTalk's mouth-only blend mask,
+        # so paint them on the FINAL composited frame (correct lighting/colour).
+        brain = getattr(self, "eye_brain", None)
+        if brain is not None and brain.mode != "off":
+            try:
+                if getattr(self, "eye_renderer", None) is None:
+                    from nyx_eyes import MuseEyeRenderer
+                    self.eye_renderer = MuseEyeRenderer(self.frame_list_cycle, brain)
+                combine_frame = self.eye_renderer.render(combine_frame, idx)
+            except Exception as e:
+                logger.debug(f"[nyx-eyes] muse render skipped: {e}")
         return combine_frame
             
