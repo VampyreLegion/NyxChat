@@ -80,6 +80,8 @@ class BaseAvatar:
         self.custom_index = {}
         self.msgqueues = []
         self._msgqueues_lock = Lock()
+        self.chat_history = []   # [NYX-FEAT] rolling multi-turn LLM context for this session
+        self._chat_lock = Lock()
         self.interrupt_gen = 0   # [NYX-HARD r4] bumped on flush_talk; llm stream checks it per chunk
         # self.custom_opt = {}
         self.__loadcustom()
@@ -184,6 +186,10 @@ class BaseAvatar:
             stream = resampy.resample(x=stream, sr_orig=sample_rate, sr_new=self.sample_rate)
 
         return stream
+
+    def clear_chat_history(self):   # [NYX-FEAT] wired to POST /chat/clear
+        with self._chat_lock:
+            self.chat_history.clear()
 
     def flush_talk(self):
         self.interrupt_gen += 1   # [NYX-HARD r4] invalidate any in-flight LLM stream

@@ -110,6 +110,22 @@ async def interrupt_talk(request):
         return json_error(str(e))
 
 
+async def clear_chat(request):
+    """[NYX-FEAT] Clear multi-turn LLM conversation history for a session."""
+    try:
+        params = await request.json()
+        sessionid = params.get('sessionid', '')
+        avatar_session = get_session(request, sessionid)
+        if avatar_session is None:
+            return json_error("session not found")
+        if hasattr(avatar_session, 'clear_chat_history'):
+            avatar_session.clear_chat_history()
+        return json_ok()
+    except Exception as e:
+        logger.exception('clear_chat exception:')
+        return json_error(str(e))
+
+
 async def humanaudio(request):
     """Upload an audio file"""
     try:
@@ -280,6 +296,7 @@ def setup_routes(app):
     app.router.add_post("/set_audiotype", set_audiotype)
     app.router.add_post("/record", record)
     app.router.add_post("/interrupt_talk", interrupt_talk)
+    app.router.add_post("/chat/clear", clear_chat)   # [NYX-FEAT]
     app.router.add_post("/is_speaking", is_speaking)
     app.router.add_get("/api/admin/config", admin_config)
     app.router.add_get("/api/admin/sessions", admin_sessions)

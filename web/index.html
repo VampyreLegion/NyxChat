@@ -86,6 +86,10 @@
         .subtitle-item.user { background: #e0f7fa; text-align: right; }
         .subtitle-item.bot { background: #ffe0b2; text-align: left; }
         .subtitle-empty { color: #94a3b8; text-align: center; padding-top: 90px; }
+    .thinking-badge { display: none; font-size: 0.78rem; color: #0f766e; margin-left: auto; align-items: center; gap: 6px; }
+        .thinking-badge.active { display: inline-flex; }
+        .thinking-dot { width: 8px; height: 8px; border-radius: 50%; background: #14b8a6; animation: nyxPulse 1s infinite ease-in-out; }
+        @keyframes nyxPulse { 0%, 100% { opacity: .25; transform: scale(.85); } 50% { opacity: 1; transform: scale(1.1); } }
     </style>
 </head>
 <body>
@@ -171,7 +175,7 @@
 
             <!-- Subtitles (DataChannel) -->
             <div class="glass-card">
-                <div class="card-header"><i class="bi bi-subtitles"></i> Subtitles (DataChannel)</div>
+                <div class="card-header d-flex align-items-center"><i class="bi bi-subtitles me-1"></i> Subtitles (DataChannel)<span class="thinking-badge" id="thinkingBadge"><span class="thinking-dot"></span>Thinking…</span></div>
                 <div class="card-body">
                     <div class="subtitle-list" id="subtitleContainer">
                         <div class="subtitle-empty">Subtitles will appear here after connecting...</div>
@@ -201,6 +205,7 @@
                         </div>
                         <button class="btn-primary-custom btn-sm ms-auto" onclick="sendText()"><i class="bi bi-send"></i> Send</button>
                         <button class="btn-outline-custom btn-sm" onclick="interrupt()"><i class="bi bi-stop-circle"></i> Interrupt</button>
+                        <button class="btn-outline-custom btn-sm" onclick="clearChat()" title="Clear chat memory"><i class="bi bi-trash"></i></button>
                     </div>
                 </div>
             </div>
@@ -414,6 +419,7 @@ function stop() {
     if (pc) { pc.close(); pc = null; }
     window.__rxan = null;                    // [NYX-LEAK] same cleanup as disconnect path
     clearInterval(window.__rxInterval);
+    setThinking(false);
     updateStatus(false);
     setSessionId(null);
     document.getElementById('btnStart').style.display = 'inline-block';
@@ -428,8 +434,21 @@ function clearSubtitles() {
     container.innerHTML = '<div class="subtitle-empty">Subtitles will appear here after connecting...</div>';
 }
 
+function setThinking(active) {   // [NYX-FEAT]
+    const el = document.getElementById('thinkingBadge');
+    if (el) el.classList.toggle('active', Boolean(active));
+}
+
 function displaySubtitle(data) {
-    if (!data || !data.text) return;
+    if (!data) return;
+    if (data.status === 'thinking') {
+        setThinking(Boolean(data.active));
+        return;
+    }
+    if (!data.text) return;
+    if (data.from !== 'user' && data.status === 'start') {
+        setThinking(false);
+    }
     // The server pushes a start/end event per sentence; only show start and user ASR results
     if (data.from !== 'user' && data.status !== 'start') return;
     const container = document.getElementById('subtitleContainer');
@@ -450,6 +469,11 @@ function sendText() {
     const interrupt = document.getElementById('txtInterrupt').checked;
     if (!text || !sessionid) return alert('Please connect WebRTC first');
 
+    // [NYX-FEAT] echo own message + thinking badge until first reply sentence
+    if (type === 'chat') {
+        displaySubtitle({ from: 'user', text });
+        setThinking(true);
+    }
     fetch('/human', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -457,7 +481,8 @@ function sendText() {
     }).then(r => r.json()).then(d => {
         console.log('human:', d);
         document.getElementById('txtMessage').value = '';
-    });
+        if (d && d.code !== 0) setThinking(false);
+    }).catch(() => setThinking(false));
 }
 
 // --- Audio Upload ---
@@ -475,12 +500,24 @@ function uploadAudio() {
 
 // --- Interrupt ---
 function interrupt() {
+    setThinking(false);
     if (!sessionid) return;
     fetch('/interrupt_talk', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ sessionid: String(sessionid) }),
     }).then(r => r.json()).then(d => console.log('interrupt:', d));
+}
+
+function clearChat() {   // [NYX-FEAT] wipe this session's LLM memory
+    clearSubtitles();
+    setThinking(false);
+    if (!sessionid) return;
+    fetch('/chat/clear', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionid: String(sessionid) }),
+    }).then(r => r.json()).then(d => console.log('clearChat:', d));
 }
 
 // --- Speaking Status ---

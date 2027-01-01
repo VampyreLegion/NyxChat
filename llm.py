@@ -1,5 +1,6 @@
 import time
 import os
+from threading import Lock
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from avatars.base_avatar import BaseAvatar
@@ -27,34 +28,37 @@ LLM_PROVIDERS = {
     },
 }
 
+# [NYX-LOCAL] Persona: Nyx speaking through a face - brief, warm, spoken English.
+SYSTEM_PROMPT = (
+    "You are Nyx, a witty and warm AI who lives on a powerful home server called "
+    "Nyx Studios and is speaking aloud through a digital avatar. Reply in 1-3 short "
+    "conversational sentences in plain English. No markdown, no emoji, no lists - "
+    "everything you say will be read out loud."
+)
+MAX_HISTORY_TURNS = max(0, int(os.getenv("NYX_MAX_HISTORY_TURNS", "10")))   # [NYX-FEAT] 0 disables multi-turn memory
+
+_LLM_CLIENT_CACHE = {}
+_LLM_CLIENT_LOCK = Lock()
+
 
 def _llm_provider(opt) -> str:
     """Return the configured provider name, defaulting to dashscope."""
     return getattr(opt, 'llm_provider', 'dashscope') or 'dashscope'
 
 
-def _llm_clients() -> dict:
-    global _LLM_CLIENT_CACHE
-    try:
-        return _LLM_CLIENT_CACHE
-    except NameError:
-        _LLM_CLIENT_CACHE = {}
-        return _LLM_CLIENT_CACHE
-
-
 def _llm_client(opt):
     """Cached OpenAI-compatible client per provider (created once, 30 s timeout)."""
     from openai import OpenAI
     cfg = LLM_PROVIDERS.get(_llm_provider(opt), LLM_PROVIDERS['dashscope'])
-    clients = _llm_clients()
-    if cfg['base_url'] not in clients:
-        api_key = os.getenv(cfg['api_key_env']) or cfg.get('local_api_key')  # [NYX-LOCAL] local providers need no env key
-        clients[cfg['base_url']] = OpenAI(
-            api_key=api_key,
-            base_url=cfg['base_url'],
-            timeout=30.0,   # [NYX-HARD r4] a hung server must not pin the executor thread
-        )
-    return clients[cfg['base_url']]
+    with _LLM_CLIENT_LOCK:
+        if cfg['base_url'] not in _LLM_CLIENT_CACHE:
+            api_key = os.getenv(cfg['api_key_env']) or cfg.get('local_api_key')
+            _LLM_CLIENT_CACHE[cfg['base_url']] = OpenAI(
+                api_key=api_key,
+                base_url=cfg['base_url'],
+                timeout=30.0,
+            )
+        return _LLM_CLIENT_CACHE[cfg['base_url']]
 
 
 def _llm_model(opt) -> str:
@@ -63,26 +67,85 @@ def _llm_model(opt) -> str:
     return getattr(opt, 'llm_model', '') or cfg['default_model']
 
 
-def llm_response(message,avatar_session:'BaseAvatar',datainfo:dict={}):
+def _notify_thinking(avatar_session, active: bool):   # [NYX-FEAT] DataChannel 'thinking' event + optional idle clip
+    try:
+        if hasattr(avatar_session, 'notify'):
+            avatar_session.notify({'status': 'thinking', 'active': active})
+    except Exception:
+        logger.debug("thinking notify failed", exc_info=True)
+
+    thinking_type = getattr(getattr(avatar_session, 'opt', None), 'thinking_audiotype', None)
+    if thinking_type is None:
+        return
+    if active:
+        if getattr(avatar_session, 'custom_index', {}).get(thinking_type) is not None:
+            avatar_session.set_custom_state(thinking_type)
+    elif getattr(avatar_session, 'custom_audiotype', 0) == thinking_type:
+        avatar_session.custom_audiotype = 0
+
+
+def _snapshot_history(avatar_session) -> list:
+    lock = getattr(avatar_session, '_chat_lock', None)
+    history = getattr(avatar_session, 'chat_history', None)
+    if history is None:
+        return []
+    if lock:
+        with lock:
+            return list(history)
+    return list(history)
+
+
+def _append_history(avatar_session, user_msg: str, assistant_msg: str):
+    if MAX_HISTORY_TURNS <= 0 or not assistant_msg.strip():
+        return
+    history = getattr(avatar_session, 'chat_history', None)
+    if history is None:
+        return
+    lock = getattr(avatar_session, '_chat_lock', None)
+    max_entries = MAX_HISTORY_TURNS * 2
+    if lock:
+        with lock:
+            history.append({'role': 'user', 'content': user_msg})
+            history.append({'role': 'assistant', 'content': assistant_msg.strip()})
+            if len(history) > max_entries:
+                del history[:-max_entries]
+    else:
+        history.append({'role': 'user', 'content': user_msg})
+        history.append({'role': 'assistant', 'content': assistant_msg.strip()})
+        if len(history) > max_entries:
+            del history[:-max_entries]
+
+
+def llm_response(message, avatar_session: 'BaseAvatar', datainfo: dict = None):
+    datainfo = datainfo or {}
+    # [NYX-HARD r5] Capture interrupt counter BEFORE the request: an interrupt during the wait aborts too.
+    gen0 = getattr(avatar_session, "interrupt_gen", 0)
+    thinking_cleared = False
     try:
         opt = avatar_session.opt
         start = time.perf_counter()
         client = _llm_client(opt)
         model = _llm_model(opt)
         end = time.perf_counter()
-        logger.info(f"llm Time init: {end-start}s,{message}")
+        logger.info(f"llm Time init: {end - start:.3f}s")
+
+        history = _snapshot_history(avatar_session)   # [NYX-FEAT] multi-turn
+        messages = (
+            [{'role': 'system', 'content': SYSTEM_PROMPT}]
+            + history
+            + [{'role': 'user', 'content': message}]
+        )
+
+        _notify_thinking(avatar_session, True)
         completion = client.chat.completions.create(
             model=model,
-            # [NYX-LOCAL] Persona: Nyx speaking through a face - brief, warm, spoken English.
-            messages=[{'role': 'system', 'content': 'You are Nyx, a witty and warm AI who lives on a powerful home server called Nyx Studios and is speaking aloud through a digital avatar. Reply in 1-3 short conversational sentences in plain English. No markdown, no emoji, no lists - everything you say will be read out loud.'},
-                    {'role': 'user', 'content': message}],
+            messages=messages,
             stream=True,
-            # Display token usage in the last line of the streamed response.
-            stream_options={"include_usage": True}
         )
-        result=""
+
+        result = ""
+        full_reply = ""
         first = True
-        gen0 = getattr(avatar_session, "interrupt_gen", 0)   # [NYX-HARD r4] bail if user interrupts mid-stream
         for chunk in completion:
             if getattr(avatar_session, "interrupt_gen", 0) != gen0:
                 logger.info("llm stream discarded - user interrupted")
@@ -91,31 +154,40 @@ def llm_response(message,avatar_session:'BaseAvatar',datainfo:dict={}):
                 except Exception:
                     pass
                 return
-            if len(chunk.choices)>0:
-                #print(chunk.choices[0].delta.content)
+            if len(chunk.choices) > 0:
                 if first:
                     end = time.perf_counter()
-                    logger.info(f"llm Time to first chunk: {end-start}s")
+                    logger.info(f"llm Time to first chunk: {end - start:.3f}s")
+                    _notify_thinking(avatar_session, False)
+                    thinking_cleared = True
                     first = False
                 msg = chunk.choices[0].delta.content
                 if msg is None:
                     continue
-                lastpos=0
-                #msglist = re.split('[,.!;:,. ! ?]',msg)
+                full_reply += msg
+                lastpos = 0
                 for i, char in enumerate(msg):
                     if char in ",.!?;:":
-                        result = result+msg[lastpos:i+1]
-                        lastpos = i+1
-                        if len(result)>10:
-                            logger.info(result)
-                            avatar_session.put_msg_txt(result,datainfo)
-                            result=""
-                result = result+msg[lastpos:]
-        end = time.perf_counter()
-        logger.info(f"llm Time to last chunk: {end-start}s")
-        if result:
-            avatar_session.put_msg_txt(result,datainfo)
+                        result = result + msg[lastpos:i + 1]
+                        lastpos = i + 1
+                        if len(result) > 10:
+                            avatar_session.put_msg_txt(result, datainfo)
+                            result = ""
+                result = result + msg[lastpos:]
 
-    except Exception as e:
-        logger.exception('llm exception:')
+        end = time.perf_counter()
+        logger.info(f"llm Time to last chunk: {end - start:.3f}s")
+        if getattr(avatar_session, "interrupt_gen", 0) != gen0:
+            logger.info("llm result discarded — user interrupted")
+            return
+        if result:
+            avatar_session.put_msg_txt(result, datainfo)
+        _append_history(avatar_session, message, full_reply)   # [NYX-FEAT]
+
+    except Exception:
+        logger.exception('llm exception:')   # contrib had a fullwidth colon here — SyntaxError waiting to happen
         return
+    finally:
+        # Only clear if no newer turn has taken over.
+        if not thinking_cleared and getattr(avatar_session, "interrupt_gen", 0) == gen0:
+            _notify_thinking(avatar_session, False)
