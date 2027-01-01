@@ -223,7 +223,7 @@ class RTCManager:
 
         await pc.setLocalDescription(await pc.createOffer())
 
-        async with aiohttp.ClientSession() as session:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:  # [NYX-HARD r5] rtcpush handshake must not hang forever
             async with session.post(push_url, data=pc.localDescription.sdp) as response:
                 answer_sdp = await response.text()
 

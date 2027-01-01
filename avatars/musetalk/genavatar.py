@@ -2,6 +2,7 @@ import argparse
 import glob
 import json
 import os
+from utils.safety import validate_safe_id
 import pickle
 import shutil
 
@@ -60,6 +61,7 @@ def generate_avatar(video_path, avatar_id, save_path='./data/avatars', bbox_shif
         version: version
         progress_callback: called with an int 0-100
     """
+    avatar_id = validate_safe_id(avatar_id, "avatar_id")   # [NYX-SEC r5] guard direct CLI/script callers
     avatar_save_path = os.path.join(save_path, avatar_id)
     save_full_path = os.path.join(avatar_save_path, 'full_imgs')
     create_dir(avatar_save_path)

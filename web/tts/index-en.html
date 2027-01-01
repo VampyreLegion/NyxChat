@@ -692,11 +692,11 @@
                         showToast(`<i class="bi bi-check-circle me-1"></i>Connected! Found ${presetCount} preset and ${uploadCount} uploaded voices`, 'success');
                     } else {
                         const errText = await resp.text();
-                        showToast(`<i class="bi bi-x-circle me-1"></i>Server error: ${resp.status} ${resp.statusText}`, 'error');
+                        showToast(`<i class="bi bi-x-circle me-1"></i>Server error: ${escapeHtml(resp.status)} ${escapeHtml(resp.statusText)}`, 'error');
                         console.error('Server check failed:', resp.status, errText);
                     }
                 } catch (e) {
-                    showToast(`<i class="bi bi-x-circle me-1"></i>Cannot connect: ${e.message}`, 'error');
+                    showToast(`<i class="bi bi-x-circle me-1"></i>Cannot connect: ${escapeHtml(e.message)}`, 'error');
                     console.error('Connection error:', e);
                 } finally {
                     hideSpinner();
@@ -717,7 +717,7 @@
                     const resp = await fetch(`${baseUrl}/v1/audio/voices`);
                     if (!resp.ok) {
                         const errText = await resp.text();
-                        throw new Error(`${resp.status} ${resp.statusText}: ${errText}`);
+                        throw new Error(`${escapeHtml(resp.status)} ${escapeHtml(resp.statusText)}: ${errText}`);
                     }
 
                     const data = await resp.json();
@@ -731,7 +731,7 @@
                     const total = presetCount + (data.uploaded_voices?.length || 0);
                     showToast(`<i class="bi bi-check-circle me-1"></i>Refreshed, ${total} voices total`, 'success');
                 } catch (e) {
-                    showToast(`<i class="bi bi-x-circle me-1"></i>Failed: ${e.message}`, 'error');
+                    showToast(`<i class="bi bi-x-circle me-1"></i>Failed: ${escapeHtml(e.message)}`, 'error');
                     console.error('Refresh voices error:', e);
                 } finally {
                     hideSpinner();
@@ -854,7 +854,7 @@
             function selectVoice(name) {
                 document.getElementById('synthVoice').value = name;
                 document.getElementById('synthText').focus();
-                showToast(`<i class="bi bi-check-circle me-1"></i>Selected voice: ${name}`, 'info');
+                showToast(`<i class="bi bi-check-circle me-1"></i>Selected voice: ${escapeHtml(name)}`, 'info');
             }
 
             async function deleteVoice(name) {
@@ -869,7 +869,7 @@
                     });
 
                     if (resp.ok) {
-                        showToast(`<i class="bi bi-check-circle me-1"></i>Voice "${name}" deleted`, 'success');
+                        showToast(`<i class="bi bi-check-circle me-1"></i>Voice "${escapeHtml(name)}" deleted`, 'success');
                         await refreshVoices();
                     } else if (resp.status === 404 || resp.status === 405) {
                         showToast(`<i class="bi bi-info-circle me-1"></i>Server does not support delete, please manage manually`, 'info');
@@ -878,7 +878,7 @@
                         throw new Error(`${resp.status}: ${errText}`);
                     }
                 } catch (e) {
-                    showToast(`<i class="bi bi-x-circle me-1"></i>Delete failed: ${e.message}`, 'error');
+                    showToast(`<i class="bi bi-x-circle me-1"></i>Delete failed: ${escapeHtml(e.message)}`, 'error');
                 } finally {
                     hideSpinner();
                 }
@@ -1044,7 +1044,7 @@
                     });
 
                     if (resp.ok) {
-                        showToast(`<i class="bi bi-check-circle me-1"></i>Voice "${nameInput.value.trim()}" uploaded successfully!`, 'success');
+                        showToast(`<i class="bi bi-check-circle me-1"></i>Voice "${escapeHtml(nameInput.value.trim())}" uploaded successfully!`, 'success');
 
                         fileInput.value = '';
                         nameInput.value = '';
@@ -1056,7 +1056,7 @@
                         await refreshVoices();
                     } else {
                         const errText = await resp.text();
-                        let errMsg = `${resp.status} ${resp.statusText}`;
+                        let errMsg = `${escapeHtml(resp.status)} ${escapeHtml(resp.statusText)}`;
                         try {
                             const errJson = JSON.parse(errText);
                             errMsg = errJson.detail || errJson.message || errMsg;
@@ -1064,7 +1064,7 @@
                         throw new Error(errMsg);
                     }
                 } catch (e) {
-                    showToast(`<i class="bi bi-x-circle me-1"></i>Upload failed: ${e.message}`, 'error');
+                    showToast(`<i class="bi bi-x-circle me-1"></i>Upload failed: ${escapeHtml(e.message)}`, 'error');
                     console.error('Upload error:', e);
                 } finally {
                     btnUpload.disabled = false;
@@ -1136,7 +1136,7 @@
 
                     if (!resp.ok) {
                         const errText = await resp.text();
-                        let errMsg = `${resp.status} ${resp.statusText}`;
+                        let errMsg = `${escapeHtml(resp.status)} ${escapeHtml(resp.statusText)}`;
                         try {
                             const errJson = JSON.parse(errText);
                             errMsg = errJson.detail || errJson.message || errMsg;
@@ -1163,7 +1163,7 @@
 
                     showToast(`<i class="bi bi-check-circle me-1"></i>Speech synthesized successfully!`, 'success');
                 } catch (e) {
-                    showToast(`<i class="bi bi-x-circle me-1"></i>Synthesis failed: ${e.message}`, 'error');
+                    showToast(`<i class="bi bi-x-circle me-1"></i>Synthesis failed: ${escapeHtml(e.message)}`, 'error');
                     console.error('Synthesis error:', e);
                 } finally {
                     btnSynthesize.disabled = false;

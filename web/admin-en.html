@@ -276,13 +276,19 @@
             }
         }
 
+        function escapeHtml(s) {
+            return String(s ?? '').replace(/[&<>"']/g, ch => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+            })[ch]);
+        }
+
         function renderConfig(config) {
             const tableBody = $('#configTable tbody');
             tableBody.empty();
 
             for (const [key, label] of Object.entries(configLabels)) {
                 if (config[key] !== undefined) {
-                    const val = config[key] === '' ? '<span class="text-muted">Not set</span>' : config[key];
+                    const val = config[key] === '' ? '<span class="text-muted">Not set</span>' : escapeHtml(String(config[key]));  // [NYX-SEC r5] config values are caller-influenced (REF_FILE etc.)
                     tableBody.append(`
                         <tr>
                             <th>${label}</th>
@@ -318,15 +324,15 @@
                     : '';
 
                 const customOptContent = session.customopt && session.customopt.length > 0
-                    ? `<pre class="mt-1 p-2 bg-light border rounded text-dark" style="font-size: 0.75rem; max-height: 120px; overflow-y: auto;">${JSON.stringify(session.customopt, null, 2)}</pre>`
+                    ? `<pre class="mt-1 p-2 bg-light border rounded text-dark" style="font-size: 0.75rem; max-height: 120px; overflow-y: auto;">${escapeHtml(JSON.stringify(session.customopt, null, 2))}</pre>`
                     : '<span class="text-muted">None</span>';
 
                 container.append(`
                     <div class="session-card glass-card">
                         <div class="session-header">
                             <div>
-                                <span class="session-id">SID: ${session.sessionid}</span>
-                                <div class="mt-2 text-muted" style="font-size: 0.85rem;">Transport: ${session.transport || 'Default'}</div>
+                                <span class="session-id">SID: ${escapeHtml(session.sessionid)}</span>
+                                <div class="mt-2 text-muted" style="font-size: 0.85rem;">Transport: ${escapeHtml(session.transport || 'Default')}</div>
                             </div>
                             <div>
                                 ${statusBadge}
@@ -336,15 +342,15 @@
                         <div class="row">
                             <div class="col-md-6">
                                 <div class="session-detail-item">
-                                    <strong>Avatar ID:</strong> ${session.avatar_id}
+                                    <strong>Avatar ID:</strong> ${escapeHtml(session.avatar_id)}
                                 </div>
                                 <div class="session-detail-item">
-                                    <strong>Model:</strong> ${session.model}
+                                    <strong>Model:</strong> ${escapeHtml(session.model)}
                                 </div>
                             </div>
                             <div class="col-md-6">
                                 <div class="session-detail-item">
-                                    <strong>Voice Ref:</strong> ${session.REF_FILE}
+                                    <strong>Voice Ref:</strong> ${escapeHtml(session.REF_FILE)}
                                 </div>
                                 <div class="session-detail-item mt-2">
                                     <strong><i class="bi bi-sliders"></i> Custom Actions:</strong>

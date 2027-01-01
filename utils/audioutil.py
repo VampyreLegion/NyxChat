@@ -24,6 +24,8 @@ def change_bit_depth(audio, current_depth, target_depth):
     scaled = audio.astype(np.float64)
     if target_depth != current_depth:
         scaled *= 2 ** (target_depth - current_depth)
+    if target_depth == 8:
+        scaled += 128.0   # [NYX-HARD r5] uint8 is offset-signed; without this negatives wrap
     return scaled.astype(dtype), target_depth
 
 def save_audio_file(audio, sample_rate, file_path):
