@@ -503,9 +503,13 @@ class BaseAvatar:
                     combine_frame = target_frame.copy()       # same reason
                 # [NYX-EYES r12] silent frames come straight from frame_list_cycle
                 # and skip paste_back_frame — paint eyes here too, else she freezes
-                # into a fixed stare whenever she isn't talking.
+                # into a fixed stare whenever she isn't talking. Skip when a custom
+                # idle video is playing: its frames aren't the ones the landmarks
+                # were baked from.
                 _eb = getattr(self, "eye_brain", None)
-                if _eb is not None and _eb.mode != "off" and hasattr(self, "frame_list_cycle"):
+                if (_eb is not None and _eb.mode != "off"
+                        and hasattr(self, "frame_list_cycle")
+                        and self.custom_index.get(audiotype) is None):
                     try:
                         if getattr(self, "eye_renderer", None) is None:
                             from nyx_eyes import MuseEyeRenderer

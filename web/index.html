@@ -332,7 +332,8 @@ let dc = null;
 const _query = new URLSearchParams(location.search);
 if (_query.get('avatar')) {
     document.getElementById('offerAvatar').value = _query.get('avatar');
-    loadFraming(_query.get('avatar'));   // [NYX-FRAMING r12] prefill path skips the change listener
+    // no loadFraming() here: the framing-init at the bottom of this script runs later
+    // in program order, reads this prefilled value, and fetches it (r13: was double-firing)
 }
 
 function updateStatus(connected) {
@@ -955,17 +956,9 @@ function markEyeMode(mode) {
 document.querySelectorAll('.eye-mode').forEach(b =>
     b.addEventListener('click', () => setEyeMode(b.dataset.eye)));
 
-// [NYX-EYES v1.6.0] restore preferred eye mode once the session is up
-document.addEventListener('DOMContentLoaded', () => { /* no-op: scripts run at end of body */ });
-(function () {
-    const saved = localStorage.getItem('nyx_eye_mode');
-    if (!saved || saved === 'off') { markEyeMode('off'); return; }
-    const tryRestore = () => {
-        if (sessionid) setEyeMode(saved);
-        else setTimeout(tryRestore, 1000);
-    };
-    setTimeout(tryRestore, 2000);
-})();
+// [NYX-EYES v1.6.2] initial button state only — the authoritative re-apply for every
+// connect lives in setSessionId() (r13: the old tryRestore poll loop double-fired POST /set_eyes)
+markEyeMode(localStorage.getItem('nyx_eye_mode') || 'off');
 
 loadPresets();
 </script>
