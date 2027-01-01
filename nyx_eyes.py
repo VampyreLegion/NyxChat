@@ -447,9 +447,13 @@ class MuseEyeRenderer:
         if blink > 0.08:
             out = self._blink(out, lm, blink)
         gmag = float(np.hypot(*gaze))
-        # [NYX-EYES v1.7.0] with baked centres, always run _gaze: even with zero
-        # gaze it cancels each eye's resting drift (symmetry at rest).
-        if gmag > 0.03 or "il_c" in lm:
+        # [NYX-EYES v1.8.4] REST MEANS REST: v1.7.1 re-ran _gaze at zero gaze
+        # to symmetrise baked drift — but every re-paste risked seams, and
+        # Legion (looking at the actual render, repeatedly): "the still picture
+        # has the best eyes / two sets of eyes when alive". At rest we now
+        # touch NOTHING: the portrait's own eyes go to air unmodified. The warp
+        # runs only while there is genuine gaze movement (saccade / follow-me).
+        if gmag > 0.06:
             out = self._gaze(out, lm, gaze, max(gmag, 1e-6))
         return out
 
@@ -556,10 +560,20 @@ class MuseEyeRenderer:
                 gray_w = cv2.cvtColor(seg, cv2.COLOR_BGR2GRAY).astype(np.float32)
                 inap = gray_w[ap[..., 0] > 0.5]
                 sclera = np.percentile(inap, 65) if inap.size else 180.0
+                lit = (ap[..., 0] > 0.5) & (gray_w > 0.8 * sclera)
                 fiss_w = float(pts_all[:, 0].max() - pts_all[:, 0].min())
                 yy0, xx0 = np.mgrid[0:H, 0:W].astype(np.float32)
                 rr = np.sqrt((xx0 - ox) ** 2 + (yy0 - oy) ** 2)
-                dark = (gray_w < 0.58 * sclera) & (ap[..., 0] > 0.5) & (rr <= 0.48 * fiss_w)
+                # [NYX-EYES v1.8.4] THE WHOLE IRIS, not just the pupil: the
+                # coloured iris is only *mid*-dark and a luma threshold grabbed
+                # mostly pupil (Legion: "pupil too small"). A pixel belongs to
+                # the iris if it's dark OR a long way from this eye's own
+                # sclera colour (the green has huge chroma distance).
+                sclera_bgr = (np.median(seg[lit], axis=0) if lit.sum() > 8
+                              else np.array([200., 205., 210.]))
+                cdist = np.sqrt(((seg.astype(np.float32) - sclera_bgr) ** 2).sum(2))
+                dark = (((gray_w < 0.62 * sclera) | (cdist > max(120.0, 0.6 * sclera)))
+                        & (ap[..., 0] > 0.5) & (rr <= 0.48 * fiss_w))
                 num, lab = cv2.connectedComponents(dark.astype(np.uint8))
                 lb = int(lab[int(np.clip(oy, 0, H - 1)), int(np.clip(ox, 0, W - 1))])
                 iris_m = (((lab == lb) if lb > 0 else dark).astype(np.uint8)) * 255
@@ -578,7 +592,7 @@ class MuseEyeRenderer:
                 # own sclera colour (median of bright aperture pixels), then
                 # edge-smooth so the patch has no hard ring.
                 lit = (ap[..., 0] > 0.5) & (gray_w > 0.8 * sclera)
-                med = np.median(seg[lit], axis=0) if lit.sum() > 8 else np.array([200., 205., 210.])
+                med = np.median(seg[lit], axis=0) if lit.sum() > 8 else sclera_bgr
                 bg = seg.astype(np.float32)
                 m3 = iris_m > 0
                 bg[m3] = med

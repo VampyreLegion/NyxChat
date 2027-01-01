@@ -182,20 +182,33 @@ class MuseReal(BaseAvatar):
         x1, y1, x2, y2 = bbox
 
         res_frame = cv2.resize(pred_frame.astype(np.uint8),(x2-x1,y2-y1))
-        # [NYX-LIPC] LIP/TONE CONSISTENCY: MuseTalk's synthesised mouth lands
-        # lighter/pinker than the portrait's deep red lips, so when speech ends
-        # and the raw idle loop resumes the mouth visibly jumps pink -> dark
-        # red (Legion). Match the generated crop's per-channel colour stats to
-        # the ORIGINAL crop it is about to cover (Reinhard) — generated mouth
-        # now agrees with the still, in both directions, at every transition.
+        # [NYX-LIPC v2] v1.8.3's whole-crop Reinhard failed (Legion: lips still
+        # pink when talking): lips are ~5% of the crop, so SKIN stats dominated
+        # the transform. Now: find the RED LIPS in both images (reddish pixels
+        # in the lower crop), and remap the generated lip colour to the
+        # portrait's lip colour per-channel, feathered, inside the lip region
+        # only. The dark red now survives every speaking frame and every
+        # idle<->speak transition.
         try:
             tgt = ori_frame[y1:y2, x1:x2].astype(np.float32)
             src = res_frame.astype(np.float32)
-            sm, ss = src.reshape(-1, 3).mean(0), src.reshape(-1, 3).std(0)
-            tm, ts = tgt.reshape(-1, 3).mean(0), tgt.reshape(-1, 3).std(0)
-            res_frame = np.clip((src - sm) * (ts / (ss + 1e-6)) + tm, 0, 255).astype(np.uint8)
+
+            def _lips(im):
+                h, w = im.shape[:2]
+                low = np.zeros((h, w), bool)
+                low[int(h * 0.55):, :] = True
+                return low & ((im[..., 2] - im[..., 1]) > 25) & (im[..., 0] < 190)
+
+            lm_s, lm_t = _lips(src), _lips(tgt)
+            if lm_s.sum() >= 40 and lm_t.sum() >= 40:
+                wgt = cv2.GaussianBlur(lm_s.astype(np.float32), (0, 0), 2.0)[..., None]
+                sm = src[lm_s].mean(0); ss = src[lm_s].std(0) + 1e-6
+                tm = tgt[lm_t].mean(0); ts = tgt[lm_t].std(0)
+                scale = np.clip(ts / ss, 0.55, 1.8)
+                mapped = (src - sm) * scale + tm
+                res_frame = np.clip(src * (1 - wgt) + mapped * wgt, 0, 255).astype(np.uint8)
         except Exception as e:
-            logger.debug(f"[nyx-lipc] colour match skipped: {e}")
+            logger.debug(f"[nyx-lipc] lip colour match skipped: {e}")
         mask = self.mask_list_cycle[idx]
         mask_crop_box = self.mask_coords_list_cycle[idx]
 
