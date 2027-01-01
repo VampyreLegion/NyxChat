@@ -137,6 +137,26 @@ async def download_record(request):
         return web.Response(status=404, text="Record not found")
 
 
+def cleanup_stale_record_temps(base_dir: str = ".") -> int:
+    """[NYX-FEAT v1.4.0] Remove leftover temp<sessionid>.mp4/.aac from interrupted recordings."""
+    removed = 0
+    try:
+        for name in os.listdir(base_dir):
+            if re.fullmatch(r"temp[A-Za-z0-9_-]+\.(mp4|aac)", name):
+                full = os.path.join(base_dir, name)
+                if os.path.isfile(full):
+                    try:
+                        os.remove(full)
+                        removed += 1
+                    except OSError as e:
+                        logger.warning(f"failed removing stale temp file {name}: {e}")
+    except OSError:
+        pass
+    if removed:
+        logger.info(f"cleaned {removed} stale temp recording file(s)")
+    return removed
+
+
 def main():
     global rtc_manager, opt, model,load_avatar
     # parse CLI arguments
@@ -146,6 +166,7 @@ def main():
     # initialise the avatar-management database
     from server import admin_db
     admin_db.init_db(os.path.join(getattr(opt, 'data_path', './data'), 'admin.db'))
+    cleanup_stale_record_temps('.')   # [NYX-FEAT v1.4.0]
 
     # ─── Load avatar plugins (triggers @register) ──────────────────────
     _avatar_modules = {

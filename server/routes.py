@@ -4,6 +4,8 @@
 
 import json
 import asyncio
+import os   # [NYX-FEAT v1.4.0] records gallery
+import re   # [NYX-FEAT v1.4.0]
 import threading
 from aiohttp import web
 
@@ -79,6 +81,15 @@ async def human(request):
         datainfo = {}
         if params.get('tts'): # tts params pass through (voice, emotion etc.)
             datainfo['tts'] = params.get('tts')
+
+        preset_id = params.get('preset')   # [NYX-FEAT v1.4.0] persona/voice preset
+        if isinstance(preset_id, str) and preset_id.strip():
+            from llm import resolve_preset
+            datainfo['preset'] = preset_id.strip()
+            if 'tts' not in datainfo:
+                _, preset_voice = resolve_preset(datainfo['preset'])
+                if preset_voice:
+                    datainfo['tts'] = {'ref_file': preset_voice}
 
         if params['type'] == 'echo':
             avatar_session.put_msg_txt(params['text'], datainfo)
@@ -282,6 +293,60 @@ def set_build_info(version: str, tag: str):
     BUILD.update({"version": version, "tag": tag})
 
 
+async def get_presets(request):
+    """[NYX-FEAT v1.4.0] GET /api/presets - persona/voice presets from presets.yaml."""
+    from llm import load_presets
+    presets = [
+        {"id": pid, "label": cfg["label"], "voice": cfg.get("voice", "")}
+        for pid, cfg in load_presets().items()
+    ]
+    return json_ok(data={"presets": presets})
+
+
+def _record_dir(request) -> str:
+    return os.path.join("data", "record")   # same truth as app.py download_record
+
+
+async def list_records(request):
+    """[NYX-FEAT v1.4.0] GET /api/records - saved MP4 recordings, newest first."""
+    rec_dir = _record_dir(request)
+    items = []
+    if os.path.isdir(rec_dir):
+        for name in os.listdir(rec_dir):
+            if not name.endswith(".mp4"):
+                continue
+            sid = name[:-4]
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", sid):
+                continue
+            full = os.path.join(rec_dir, name)
+            if not os.path.isfile(full):
+                continue
+            st = os.stat(full)
+            items.append({"sessionid": sid, "name": name, "size_bytes": st.st_size, "mtime": st.st_mtime})
+    items.sort(key=lambda x: x["mtime"], reverse=True)
+    return json_ok(data={"records": items})
+
+
+async def delete_record(request):
+    """[NYX-FEAT v1.4.0] DELETE /api/records/{sessionid} - delete a saved recording safely."""
+    from utils.safety import resolve_child_path
+    sessionid = request.match_info.get("sessionid", "")
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", sessionid):
+        return web.Response(status=400, text="invalid sessionid")
+    rec_dir = _record_dir(request)
+    try:
+        target = resolve_child_path(rec_dir, f"{sessionid}.mp4")
+    except ValueError:
+        return web.Response(status=400, text="invalid path")
+    if not os.path.isfile(target):
+        return json_error("record not found")
+    try:
+        os.remove(target)
+    except OSError as e:
+        return json_error(str(e))
+    return json_ok()
+
+
 async def get_version(request):
     """GET /version - release number the running server identifies as."""
     return json_ok(data=dict(BUILD))
@@ -291,6 +356,9 @@ def setup_routes(app):
     """Register all routes on the aiohttp app"""
     app.router.add_get("/", index)
     app.router.add_get("/version", get_version)   # [NYXCHAT] release badge source
+    app.router.add_get("/api/presets", get_presets)   # [NYX-FEAT v1.4.0]
+    app.router.add_get("/api/records", list_records)
+    app.router.add_delete("/api/records/{sessionid}", delete_record)
     app.router.add_post("/human", human)
     app.router.add_post("/humanaudio", humanaudio)
     app.router.add_post("/set_audiotype", set_audiotype)

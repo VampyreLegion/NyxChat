@@ -37,6 +37,50 @@ SYSTEM_PROMPT = (
 )
 MAX_HISTORY_TURNS = max(0, int(os.getenv("NYX_MAX_HISTORY_TURNS", "10")))   # [NYX-FEAT] 0 disables multi-turn memory
 
+# [NYX-FEAT v1.4.0] persona/voice presets — presets.yaml next to this file, safe fallback
+PRESETS_PATH = os.getenv(
+    "NYX_PRESETS_PATH",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "presets.yaml"),
+)
+_DEFAULT_PRESETS = {
+    "warm": {"label": "Warm (Default)", "prompt": SYSTEM_PROMPT, "voice": ""},
+}
+_PRESETS_CACHE = None
+
+
+def load_presets(force_reload: bool = False) -> dict:
+    """Load persona/voice presets from presets.yaml, falling back safely."""
+    global _PRESETS_CACHE
+    if _PRESETS_CACHE is not None and not force_reload:
+        return _PRESETS_CACHE
+    loaded = {}
+    try:
+        import yaml
+        if os.path.isfile(PRESETS_PATH):
+            with open(PRESETS_PATH, "r", encoding="utf-8") as f:
+                raw = yaml.safe_load(f) or {}
+            items = raw.get("presets") if isinstance(raw, dict) else None
+            if isinstance(items, dict):
+                for pid, cfg in items.items():
+                    if not isinstance(cfg, dict) or not str(cfg.get("prompt") or "").strip():
+                        continue
+                    loaded[str(pid)] = {
+                        "label": str(cfg.get("label") or pid),
+                        "prompt": str(cfg["prompt"]).strip(),
+                        "voice": str(cfg.get("voice") or "").strip(),
+                    }
+    except Exception as e:
+        logger.warning(f"presets.yaml load failed, using default prompt: {e}")
+    _PRESETS_CACHE = loaded or dict(_DEFAULT_PRESETS)
+    return _PRESETS_CACHE
+
+
+def resolve_preset(preset_id):
+    """Return (system_prompt, voice) for a preset id (or default)."""
+    presets = load_presets()
+    cfg = presets.get(preset_id or "") or presets.get("warm") or next(iter(presets.values()))
+    return cfg["prompt"], cfg.get("voice", "")
+
 _LLM_CLIENT_CACHE = {}
 _LLM_CLIENT_LOCK = Lock()
 
@@ -129,9 +173,10 @@ def llm_response(message, avatar_session: 'BaseAvatar', datainfo: dict = None):
         end = time.perf_counter()
         logger.info(f"llm Time init: {end - start:.3f}s")
 
+        prompt, _ = resolve_preset(datainfo.get('preset'))   # [NYX-FEAT v1.4.0] persona per message (voice applied in routes)
         history = _snapshot_history(avatar_session)   # [NYX-FEAT] multi-turn
         messages = (
-            [{'role': 'system', 'content': SYSTEM_PROMPT}]
+            [{'role': 'system', 'content': prompt}]
             + history
             + [{'role': 'user', 'content': message}]
         )

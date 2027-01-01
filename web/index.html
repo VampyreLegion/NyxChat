@@ -91,6 +91,13 @@
         .thinking-dot { width: 8px; height: 8px; border-radius: 50%; background: #14b8a6; animation: nyxPulse 1s infinite ease-in-out; }
         @keyframes nyxPulse { 0%, 100% { opacity: .25; transform: scale(.85); } 50% { opacity: 1; transform: scale(1.1); } }
         #btnMic.listening { background: #dc2626; border-color: #dc2626; color: #fff; }
+        details.adv-panel > summary { cursor: pointer; font-weight: 600; font-size: .92rem; padding: 10px 14px; list-style: none; user-select: none; }
+        details.adv-panel > summary::-webkit-details-marker { display: none; }
+        details.adv-panel > summary::after { content: '▸'; float: right; opacity: .6; }
+        details.adv-panel[open] > summary::after { content: '▾'; }
+        .rec-row { display: flex; align-items: center; gap: 8px; padding: 5px 0; border-bottom: 1px solid rgba(0,0,0,.06); font-size: .82rem; }
+        .rec-row:last-child { border-bottom: none; }
+        .rec-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     </style>
 </head>
 <body>
@@ -201,8 +208,11 @@
                 <div class="card-header"><i class="bi bi-chat-text-fill"></i> Text Driver (POST /human)</div>
                 <div class="card-body">
                     <div class="mb-2">
-                        <label class="form-label">Text <span class="param-hint">(type: echo/chat)</span></label>
-                        <textarea class="form-control form-control-sm" id="txtMessage" rows="2" placeholder="Enter text to speak...">Hello, welcome to LiveTalking</textarea>
+                        <label class="form-label d-flex justify-content-between align-items-center">
+                            <span>Text <span class="param-hint">(Enter sends · Shift+Enter newline)</span></span>
+                            <select class="form-select form-select-sm" style="width:auto;" id="chatPreset" title="Persona &amp; voice preset"></select>
+                        </label>
+                        <textarea class="form-control form-control-sm" id="txtMessage" rows="2" placeholder="Type a message or click the mic...">Hello, welcome to NyxChat</textarea>
                     </div>
                     <div class="d-flex gap-2 align-items-end">
                         <select class="form-select form-select-sm" style="width:120px;" id="txtType">
@@ -221,6 +231,10 @@
                 </div>
             </div>
 
+            <!-- [NYX-FEAT v1.4.0] cards 3-5 collapsed behind one toggle -->
+            <details class="glass-card adv-panel" id="advancedPanel">
+                <summary><i class="bi bi-gear me-1"></i> Advanced Controls (Audio · Recordings · States)</summary>
+                <div class="p-2 pt-0">
             <!-- 3. Audio Driver -->
             <div class="glass-card">
                 <div class="card-header"><i class="bi bi-mic-fill"></i> Audio Driver (POST /humanaudio)</div>
@@ -234,10 +248,12 @@
             <div class="glass-card">
                 <div class="card-header"><i class="bi bi-record-circle"></i> Recording (POST /record)</div>
                 <div class="card-body">
-                    <div class="d-flex gap-2">
+                    <div class="d-flex gap-2 mb-2">
                         <button class="btn-outline-custom btn-sm" id="btnRecToggle" onclick="toggleRecord()"><i class="bi bi-record-circle"></i> Start Recording</button>
-                        <button class="btn-outline-custom btn-sm" id="btnDownload" onclick="downloadRecord()" disabled><i class="bi bi-download"></i> Download Video</button>
+                        <button class="btn-outline-custom btn-sm" id="btnDownload" onclick="downloadRecord()" disabled><i class="bi bi-download"></i> Download Last</button>
+                        <button class="btn-outline-custom btn-sm ms-auto" onclick="loadRecords()" title="Refresh recordings"><i class="bi bi-arrow-clockwise"></i></button>
                     </div>
+                    <div id="recordsList" class="small text-muted">No recordings yet.</div>
                 </div>
             </div>
 
@@ -256,6 +272,8 @@
                     </div>
                 </div>
             </div>
+                </div>
+            </details>
 
         </div>
     </div>
@@ -492,7 +510,7 @@ function sendText() {
     fetch('/human', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, type, interrupt, sessionid: String(sessionid) }),
+        body: JSON.stringify({ text, type, interrupt, preset: document.getElementById('chatPreset')?.value || '', sessionid: String(sessionid) }),
     }).then(r => r.json()).then(d => {
         console.log('human:', d);
         document.getElementById('txtMessage').value = '';
@@ -661,6 +679,75 @@ function setAudiotype() {
     }).then(r => r.json()).then(d => console.log('set_audiotype:', d));
 }
 
+
+// --- [NYX-FEAT v1.4.0] Enter-to-send (Shift+Enter inserts newline) ---
+document.getElementById('txtMessage')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        sendText();
+    }
+});
+
+// --- Persona / voice presets ---
+function loadPresets() {
+    const sel = document.getElementById('chatPreset');
+    if (!sel) return;
+    fetch('/api/presets').then(r => r.json()).then(d => {
+        const presets = (d.data && d.data.presets) || [];
+        sel.textContent = '';
+        presets.forEach(p => {
+            const opt = document.createElement('option');
+            opt.value = p.id;
+            opt.textContent = p.label;
+            sel.appendChild(opt);
+        });
+        const saved = localStorage.getItem('nyx_preset');
+        if (saved && presets.some(p => p.id === saved)) sel.value = saved;
+    }).catch(() => {});
+    sel.addEventListener('change', () => localStorage.setItem('nyx_preset', sel.value));
+}
+
+// --- Recording gallery (DOM-safe rendering) ---
+function loadRecords() {
+    const list = document.getElementById('recordsList');
+    if (!list) return;
+    fetch('/api/records').then(r => r.json()).then(d => {
+        const recs = (d.data && d.data.records) || [];
+        list.textContent = '';
+        if (!recs.length) {
+            list.textContent = 'No recordings yet.';
+            return;
+        }
+        recs.forEach(rec => {
+            const row = document.createElement('div');
+            row.className = 'rec-row';
+            const name = document.createElement('span');
+            name.className = 'rec-name';
+            name.textContent = `${rec.sessionid} (${(rec.size_bytes / 1048576).toFixed(1)} MB)`;
+            const dl = document.createElement('a');
+            dl.className = 'btn-outline-custom btn-sm py-0 px-2';
+            dl.href = '/record/' + encodeURIComponent(rec.sessionid);
+            dl.textContent = '↓';
+            dl.title = 'Download';
+            const del = document.createElement('button');
+            del.className = 'btn-outline-custom btn-sm py-0 px-2';
+            del.textContent = '×';
+            del.title = 'Delete';
+            del.addEventListener('click', () => {
+                if (!confirm(`Delete recording "${rec.sessionid}"?`)) return;
+                fetch('/api/records/' + encodeURIComponent(rec.sessionid), { method: 'DELETE' })
+                    .then(() => loadRecords());
+            });
+            row.append(name, dl, del);
+            list.appendChild(row);
+        });
+    }).catch(() => {});
+}
+
+document.getElementById('advancedPanel')?.addEventListener('toggle', (e) => {
+    if (e.target.open) loadRecords();
+});
+loadPresets();
 </script>
 </body>
 </html>
