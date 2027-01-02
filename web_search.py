@@ -7,6 +7,8 @@ user message as grounded context — no new packages, no API keys, and the
 chat never blocks longer than WEB_TIMEOUT seconds on a network hiccup.
 """
 import html
+import json
+import os
 import re
 import urllib.parse
 import urllib.request
@@ -83,6 +85,40 @@ def _keywords(query: str) -> str:
 def wants_web(message: str) -> bool:
     msg = message or ""
     return bool(_EXPLICIT_RE.search(msg) or _NEWSY.search(msg))
+
+
+def _brave_key() -> str:
+    """[NYX-WEB v1.8.15] Brave API key: env first, then the estate vault."""
+    k = os.environ.get("BRAVE_API_KEY", "").strip()
+    if not k:
+        try:
+            with open(os.path.expanduser("~/.nyx-studios/secrets/.brave_key")) as f:
+                k = f.read().strip()
+        except OSError:
+            k = ""
+    return k
+
+
+def brave_search(query: str, max_results: int = 5) -> List[dict]:
+    """Official Brave Search API — real index, no HTML scraping roulette.
+    Returns [] silently when no key / network trouble (HTML chain falls back)."""
+    key = _brave_key()
+    if not key:
+        return []
+    try:
+        url = ("https://api.search.brave.com/res/v1/web/search?q="
+               + urllib.parse.quote(query[:200]) + f"&count={min(max_results, 9)}")
+        req = urllib.request.Request(url, headers={
+            "X-Subscription-Token": key, "Accept": "application/json",
+            "User-Agent": _USER_AGENT})
+        with urllib.request.urlopen(req, timeout=WEB_TIMEOUT) as resp:
+            data = json.loads(resp.read(400_000).decode("utf-8", "replace"))
+        return [{"title": r.get("title", ""),
+                 "snippet": r.get("description", ""),
+                 "url": r.get("url", "")}
+                for r in (data.get("web", {}).get("results") or [])[:max_results]]
+    except Exception:
+        return []
 
 
 def _fetch(url: str) -> str:
@@ -282,15 +318,17 @@ def search_context(message: str) -> str:
                    r"\s+(?:the\s+|are\s+the\s+|is\s+the\s+)?"
                    r"(?=(?:new|latest|recent|current|philosoph|research|study|scientist|finding|view|opinion)\b)",
                    "", query, flags=re.I)
-    # [NYX-WEB v1.8.13] "who won …" → engine-native score query (see _sports_query).
-    # (Runs BEFORE keyword reduction — it needs the natural "who won …" shape.)
-    query = _sports_query(query) or query
-    # [NYX-WEB v1.8.14] Bing/DDG HTML endpoints from this box answer
-    # function-word-laden prose with DICTIONARY pages for the little words
-    # ("do", "whether") and geo-junk. Reduce to content keywords — measured
-    # to be the only phrasing these endpoints answer honestly.
-    query = _keywords(query)
-    hits = quick_search(query or message)
+    # [NYX-WEB v1.8.15] Primary provider: Brave Search API (real index, takes
+    # natural phrasing). The Bing/DDG HTML roulette is fallback-only now.
+    hits = brave_search(query)
+    if not hits:
+        # [NYX-WEB v1.8.13] "who won …" → engine-native score query (see
+        # _sports_query). Runs BEFORE keyword reduction — needs natural shape.
+        query = _sports_query(query) or query
+        # [NYX-WEB v1.8.14] HTML endpoints answer function-word prose with
+        # dictionary pages; reduce to content keywords for them.
+        query = _keywords(query)
+        hits = quick_search(query or message)
     if not hits:
         return ""
     lines = [f"[{i + 1}] {r['title']} — {r['snippet']} ({r['url']})"
