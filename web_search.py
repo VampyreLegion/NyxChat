@@ -123,7 +123,13 @@ def quick_search(query: str, max_results: int = 4) -> List[dict]:
 
 def search_context(message: str) -> str:
     """Formatted context block for the LLM, or '' when search adds nothing."""
-    hits = quick_search(message)
+    # Strip the addressee ("Emma, what's the weather...") — a search engine
+    # told "Emma weather Rochester" returns the municipal securities
+    # database, the Nuance AI, and a digestive supplement. Not the skies.
+    query = re.sub(r"^(?:hey|hi|hello|ok(?:ay)?|so|well|now|emma|nyx|"
+                   r"nyxie|nyx-noctis)[,!?\s]+", "", message.strip(),
+                   count=4, flags=re.I).strip(" ?!.,")
+    hits = quick_search(query or message)
     if not hits:
         return ""
     lines = [f"[{i + 1}] {r['title']} — {r['snippet']} ({r['url']})"
