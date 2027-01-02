@@ -1,5 +1,6 @@
 import time
 import os
+import web_search   # [NYX-WEB v1.8.10] stdlib-only quick search for web:true personas
 from threading import Lock
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -197,12 +198,26 @@ def llm_response(message, avatar_session: 'BaseAvatar', datainfo: dict = None):
         end = time.perf_counter()
         logger.info(f"llm Time init: {end - start:.3f}s")
 
-        prompt, _ = resolve_preset(datainfo.get('preset'))   # [NYX-FEAT v1.4.0] persona per message (voice applied in routes)
+        prompt_cfg = get_preset(datainfo.get('preset'))   # [NYX-FEAT v1.4.0] persona per message
+        prompt = prompt_cfg["prompt"]
         history = _snapshot_history(avatar_session)   # [NYX-FEAT] multi-turn
+        # [NYX-WEB v1.8.10] A `web: true` persona gets DuckDuckGo snippets
+        # whenever the question points at the living world (heuristic in
+        # web_search.py) — prepended as grounded context, never blocking
+        # the chat more than WEB_TIMEOUT seconds.
+        user_msg = message
+        if prompt_cfg.get("web") and web_search.wants_web(message):
+            ctx = web_search.search_context(message)
+            if ctx:
+                user_msg = ("[NYX quick web search results — ground your "
+                            "answer in these when relevant; you may mention "
+                            "casually that you looked it up]\n" + ctx
+                            + "\n\nQuestion: " + message)
+                logger.info("[nyx-web] attached web context (%d chars)", len(ctx))
         messages = (
             [{'role': 'system', 'content': prompt}]
             + history
-            + [{'role': 'user', 'content': message}]
+            + [{'role': 'user', 'content': user_msg}]
         )
 
         # [NYX-VISION v1.7.0/v1.8.0] Prefer a one-shot snap passed in datainfo;
@@ -215,7 +230,7 @@ def llm_response(message, avatar_session: 'BaseAvatar', datainfo: dict = None):
                 img_b64 = None
         if img_b64:
             messages[-1] = {'role': 'user', 'content': [
-                {'type': 'text', 'text': message},
+                {'type': 'text', 'text': user_msg},
                 {'type': 'image_url',
                  'image_url': {'url': 'data:image/jpeg;base64,' + img_b64}},
             ]}
@@ -237,7 +252,7 @@ def llm_response(message, avatar_session: 'BaseAvatar', datainfo: dict = None):
                 raise
             logger.warning("[nyx-vision] model rejected image (%s) — retrying text-only",
                            type(e).__name__)
-            messages[-1] = {'role': 'user', 'content': message}
+            messages[-1] = {'role': 'user', 'content': user_msg}
             completion = client.chat.completions.create(
                 model=model,
                 messages=messages,
