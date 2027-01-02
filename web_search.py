@@ -125,6 +125,31 @@ _CITY_RE = re.compile(
     r"weather(?:'s)?\s+(?:like\s+)?(?:in|for|at)\s+([A-Za-z][A-Za-z .,'_-]{2,40}?)"
     r"(?:\s+(?:right\s+now|now|today|tonight|tomorrow|currently|this\s+week)|"
     r"\s*[,?!].*|$)", re.I)
+
+# [NYX-WEB v1.8.13] "who won the most recent X game" arrived at Bing as the bare
+# word "won" — a dictionary/synonym magnet (South Korean currency et al.). Sports
+# questions now get rewritten into engine-native "X score final result" shape.
+_WON_RE = re.compile(
+    r"who\s+(?:won|beats?|beat)\s+(?:the\s+)?"
+    r"(?:most\s+recent|latest|last|previous|big|biggest|final)?\s*"
+    r"(.*?)\s+(?:game|match|series|final|super\s+bowl|world\s+series|"
+    r"stanley\s+cup|nba\s+finals|nfl|game\s+last\s+night)\w*\b", re.I)
+
+
+def _sports_query(message: str):
+    """Return an engine-native score query for 'who won …' messages, else None."""
+    m = _WON_RE.search(message)
+    if not m:
+        return None
+    subject = re.sub(r"\b(the|a|an|their|our|yesterday|tonight|recent|most|"
+                     r"latest)\b", " ",
+                     m.group(1) or "", flags=re.I).strip(" ,.?!'\"")
+    if not subject or len(subject) < 2:
+        subject = "sports"
+    # Measured live: "buffalo bills score" → ESPN game summaries; adding
+    # "game/final/result" dilutes Bing into Buffalo-herd disambiguation.
+    return f"{subject} score"
+
 _WCODE = {0: "clear skies", 1: "mostly clear", 2: "partly cloudy", 3: "overcast",
           45: "fog", 48: "freezing fog", 51: "light drizzle", 53: "drizzle",
           55: "heavy drizzle", 61: "light rain", 63: "rain", 65: "heavy rain",
@@ -208,6 +233,8 @@ def search_context(message: str) -> str:
     query = re.sub(r"^(?:hey|hi|hello|ok(?:ay)?|so|well|now|emma|nyx|"
                    r"nyxie|nyx-noctis)[,!?\s]+", "", message.strip(),
                    count=4, flags=re.I).strip(" ?!.,")
+    # [NYX-WEB v1.8.13] "who won …" → engine-native score query (see _sports_query).
+    query = _sports_query(query) or query
     hits = quick_search(query or message)
     if not hits:
         return ""
