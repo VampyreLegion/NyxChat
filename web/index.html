@@ -563,7 +563,7 @@ function replayLastLine() {
             text: _lastBotLine,
             type: 'echo',
             interrupt: true,
-            preset: (localStorage.getItem('nyx_preset') ? document.getElementById('chatPreset')?.value : '') || '',
+            preset: (localStorage.getItem('nyx_preset') && document.getElementById('chatPreset')?.value !== 'warm' ? document.getElementById('chatPreset')?.value : '') || '',
             sessionid: String(sessionid),
         }),
     }).catch(() => showToast('Replay failed', 'danger'));
@@ -620,7 +620,7 @@ function sendText() {
     fetch('/human', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, type, interrupt, snap, preset: (localStorage.getItem('nyx_preset') ? document.getElementById('chatPreset')?.value : '') || '', sessionid: String(sessionid) }),
+        body: JSON.stringify({ text, type, interrupt, snap, preset: (localStorage.getItem('nyx_preset') && document.getElementById('chatPreset')?.value !== 'warm' ? document.getElementById('chatPreset')?.value : '') || '', sessionid: String(sessionid) }),
     }).then(r => r.json()).then(d => {
         console.log('human:', d);
         document.getElementById('txtMessage').value = '';
@@ -884,7 +884,11 @@ function applyPresets(presets) {
         opt.textContent = p.label;
         sel.appendChild(opt);
     });
-    if (prev && presets.some(p => p.id === prev)) sel.value = prev;
+    // [NYX-FEAT v1.8.19] 'warm' is the SENTINEL meaning "no persona explicitly chosen" —
+    // then (and only then) the avatar's identity rules. A saved 'warm' from old auto-sync
+    // must never outvote Lily's face again.
+    const explicit = prev && prev !== 'warm' && presets.some(p => p.id === prev);
+    if (explicit) sel.value = prev;
     else {
         // [NYX-FEAT v1.8.18] no (valid) explicit choice: the dropdown follows the avatar's identity,
         // mirroring the server law (llm.py: preset || avatar). Orphaned saved ids land here too.
@@ -1032,8 +1036,7 @@ document.getElementById('offerAvatar').addEventListener('change', () => {
         const want = personaFor || (av && [...sel.options].some(o => o.value === sel.value) && sel.value !== 'warm' ? 'warm' : sel.value);
         if (want !== sel.value && [...sel.options].some(o => o.value === want)) {
             sel.value = want;
-            localStorage.setItem('nyx_preset', want);
-            applyPresetDefaults(want);
+            applyPresetDefaults(want);   // [v1.8.19] display only — auto-sync must NOT masquerade as an explicit saved choice
         }
     }
 });

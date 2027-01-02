@@ -1,4 +1,5 @@
 from threading import Thread
+import os
 import queue
 from queue import Queue
 from io import BytesIO
@@ -26,6 +27,11 @@ class BaseTTS:
 
         self.msgqueue = Queue()
         self.state = State.RUNNING
+        # [NYX-AUDIOFIX v1.8.19] startup breath: silence prepended to the session's FIRST
+        # utterance so the WebRTC audio path can open up before speech (cold-start stutter).
+        # The renderer drives lips from this same PCM, so sync is preserved.
+        self._leadin_pending = True
+        self._leadin_ms = max(0, int(os.environ.get("NYX_AUDIO_LEADIN_MS", "700")))
 
     def flush_talk(self):
         with self.msgqueue.mutex:

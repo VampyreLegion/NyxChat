@@ -38,6 +38,13 @@ class KokoroTTS(BaseTTS):
         logger.info(f"-------kokoro tts time:{time.time()-t:.4f}s")
         stream = self.__create_bytes_stream(BytesIO(r.content))   # [NYX-HARD] fresh buffer per request
 
+        if self._leadin_pending:   # [NYX-AUDIOFIX v1.8.19] see base_tts: closed-mouth beat before first words
+            self._leadin_pending = False
+            if self._leadin_ms > 0:
+                lead = int(round(self.sample_rate * self._leadin_ms / 1000.0))
+                logger.info(f"[NYX-AUDIOFIX] lead-in silence {self._leadin_ms}ms before first utterance")
+                stream = np.concatenate([np.zeros(lead, dtype=np.float32), stream])
+
         streamlen = stream.shape[0]
         idx = 0
         while streamlen >= self.chunk and self.state == State.RUNNING:
