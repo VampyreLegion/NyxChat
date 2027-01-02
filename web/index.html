@@ -1020,7 +1020,9 @@ document.getElementById('offerAvatar').addEventListener('change', () => {
     // picking an Emma-preset session that isn't Emma's face reverts to the default host persona.
     const sel = document.getElementById('chatPreset');
     if (sel) {
-        const want = /^emma([-_].*)?$/i.test(av) ? 'emma' : (sel.value === 'emma' ? 'warm' : sel.value);
+        // [NYX-FEAT r17→r18] generic: an avatar whose id matches a persona key claims that persona.
+        const personaFor = [...sel.options].some(o => o.value === av) ? av : null;
+        const want = personaFor || (av && [...sel.options].some(o => o.value === sel.value) && sel.value !== 'warm' ? 'warm' : sel.value);
         if (want !== sel.value && [...sel.options].some(o => o.value === want)) {
             sel.value = want;
             localStorage.setItem('nyx_preset', want);
