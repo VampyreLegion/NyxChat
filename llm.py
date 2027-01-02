@@ -2,6 +2,10 @@ import time
 import os
 import web_search   # [NYX-WEB v1.8.10] stdlib-only quick search for web:true personas
 from threading import Lock
+
+# [NYX-AUDIOFIX v1.8.11] minimum characters before a comma-clause may be
+# sent to TTS (env-overridable); sentences (.!?) always flush regardless.
+MIN_CHUNK_CHARS = int(os.environ.get("NYX_TTS_MIN_CHARS", "120"))
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from avatars.base_avatar import BaseAvatar
@@ -283,12 +287,20 @@ def llm_response(message, avatar_session: 'BaseAvatar', datainfo: dict = None):
                 if msg is None:
                     continue
                 full_reply += msg
+                # [NYX-AUDIOFIX v1.8.11] Coalesce short clauses — commas used
+                # to trigger a whisper-sized TTS task every few words, which
+                # starves the 2s WebRTC audio queue between chunks (audible
+                # stutter). Longer clauses = one continuous audio stream per
+                # breath, at the cost of a slightly later first syllable.
                 lastpos = 0
                 for i, char in enumerate(msg):
                     if char in ",.!?;:":
                         result = result + msg[lastpos:i + 1]
                         lastpos = i + 1
-                        if len(result) > 10:
+                        hard_break = char in ".!?" or len(result) >= 140
+                        soft_break = (char in ",;:"
+                                      and len(result) >= MIN_CHUNK_CHARS)
+                        if len(result) > 10 and (hard_break or soft_break):
                             avatar_session.put_msg_txt(result, datainfo)
                             result = ""
                 result = result + msg[lastpos:]

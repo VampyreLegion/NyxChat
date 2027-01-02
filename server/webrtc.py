@@ -22,6 +22,17 @@ import threading
 import time
 from typing import Tuple, Dict, Optional, Set, Union
 import queue
+import os
+
+# [NYX-AUDIOFIX v1.8.11] Pre-roll: the audio clock used to anchor on the FIRST
+# packet arriving — any production hiccup at that instant (LLM/TTS jitter)
+# pushed every later timestamp late, which the listener hears as stutter.
+# Start the clock only after this much audio is already buffered (the render
+# loop paces to wall-clock and the video track starts on its own clock, so
+# pre-buffering delays neither the avatar nor the first syllable perceptibly).
+PREBUFFER_S = float(os.environ.get("NYX_AUDIO_PREBUFFER", "0.8"))
+PREBUFFER_FRAMES = max(1, int(PREBUFFER_S / 0.02))
+PREBUFFER_WAIT_S = 6.0   # hard cap so a tiny one-shot reply still speaks
 from av.frame import Frame
 from av.packet import Packet
 from av import AudioFrame
@@ -131,6 +142,16 @@ class PlayerStreamTrack(MediaStreamTrack):
         while True:
             if self.readyState != "live":
                 raise Exception("Track stopped")   # [NYX-HARD r2] exit wait-loop on stop
+            # [NYX-AUDIOFIX v1.8.11] audio pre-roll: anchor the playout clock
+            # only after PREBUFFER_FRAMES are banked (bounded wait), so the
+            # client starts with a cushion and early jitter can't stutter it.
+            if (self.kind == 'audio' and not hasattr(self, "_timestamp")
+                    and self._queue.qsize() < PREBUFFER_FRAMES):
+                if not hasattr(self, "_pb_deadline"):
+                    self._pb_deadline = time.time() + PREBUFFER_WAIT_S
+                if time.time() < self._pb_deadline:
+                    await asyncio.sleep(0.01)
+                    continue
             try:
                 frame, eventpoint = self._queue.get_nowait()
                 break
