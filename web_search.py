@@ -54,8 +54,35 @@ def _real_url(href: str) -> str:
     return href
 
 
+# [NYX-WEB v1.8.14] An explicit command is intent, no freshness word needed:
+# "search the web: ...", "google whether ...", "look it up", "on the internet".
+_EXPLICIT_RE = re.compile(
+    r"\b(search|google|bing|duckduckgo|browse)\b"
+    r"|\b(?:look|check|find)\s+(?:me\s+)?(?:it\s+)?up\b"
+    r"|\bon\s+(?:the\s+)?(?:web|internet|line)\b"
+    r"|\b(?:web|internet)\s+search\b", re.I)
+
+
+_STOPWORDS = frozenset("""a an the is are was were be been being am do does did
+have has had to of in on for with about that this these those there here it its
+i you we they he she them him my our your their who whom whose why how when
+where whether yet just really some any from and or but if then than so as at by
+up down out off over under again more most very can could would will shall may
+latest newest latest current recent today's
+might must tell say says said say think thinks thought know knows want wants
+like please hey ok now now today about all""".split())
+
+
+def _keywords(query: str) -> str:
+    """Content-word-only query — little words bait dictionary/SEO garbage."""
+    words = re.findall(r"[A-Za-z0-9][A-Za-z0-9'’-]*", query)
+    kept = [w for w in words if w.lower() not in _STOPWORDS]
+    return " ".join(kept) if kept else query
+
+
 def wants_web(message: str) -> bool:
-    return bool(_NEWSY.search(message or ""))
+    msg = message or ""
+    return bool(_EXPLICIT_RE.search(msg) or _NEWSY.search(msg))
 
 
 def _fetch(url: str) -> str:
@@ -233,8 +260,36 @@ def search_context(message: str) -> str:
     query = re.sub(r"^(?:hey|hi|hello|ok(?:ay)?|so|well|now|emma|nyx|"
                    r"nyxie|nyx-noctis)[,!?\s]+", "", message.strip(),
                    count=4, flags=re.I).strip(" ?!.,")
+    # [NYX-WEB v1.8.14] Strip the command wrapper itself — "search the web"
+    # as query terms retrieve search-engine SEO junk, not the answer.
+    query = re.sub(
+        r"^(?:hey\s+|ok\s+)?(?:please\s+)?(?:can|could|would|will)?\s*(?:you\s+)?"
+        r"(?:please\s+)?(?:search(?:\s+the)?\s+(?:web|internet|online)|"
+        r"google|look\s+up|look\s+into|check|find|browse)"
+        r"(?:[\s,]|$)*(?:the\s+|for\s+the\s+)?(?:web|internet|online)?[\s,:;!?]*",
+        "", query, flags=re.I).strip(" ?!.,:")
+    query = re.sub(r"\s+(?:on|via|from)\s+the\s+(?:web|internet)\s*$", "",
+                   query, flags=re.I)
+    query = re.sub(r"\s+(?:says?|said|thinks?|thought)\s*$", "", query, flags=re.I)
+    # [NYX-WEB v1.8.14] Keyword style beats prose for Bing (measured): drop the
+    # question framing — "what do philosophers say about X" → "philosophers … X".
+    query = re.sub(r"^(?:can|could|would|should)\s+you\s+"
+                   r"(?:tell|explain|describe)(?:\s+me)?\s+(?:me\s+)?", "",
+                   query, flags=re.I)
+    query = re.sub(r"^(?:tell)\s+me\s+(?:about\s+)?", "", query, flags=re.I)
+    query = re.sub(r"^(?:what(?:'s| is| are| was| were| do| does| did)?|"
+                   r"who(?:'s| is| was| are| do| did)?|why|how|when|where|which)"
+                   r"\s+(?:the\s+|are\s+the\s+|is\s+the\s+)?"
+                   r"(?=(?:new|latest|recent|current|philosoph|research|study|scientist|finding|view|opinion)\b)",
+                   "", query, flags=re.I)
     # [NYX-WEB v1.8.13] "who won …" → engine-native score query (see _sports_query).
+    # (Runs BEFORE keyword reduction — it needs the natural "who won …" shape.)
     query = _sports_query(query) or query
+    # [NYX-WEB v1.8.14] Bing/DDG HTML endpoints from this box answer
+    # function-word-laden prose with DICTIONARY pages for the little words
+    # ("do", "whether") and geo-junk. Reduce to content keywords — measured
+    # to be the only phrasing these endpoints answer honestly.
+    query = _keywords(query)
     hits = quick_search(query or message)
     if not hits:
         return ""
