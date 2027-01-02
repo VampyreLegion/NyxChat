@@ -10,3 +10,4 @@ venv/
 .env
 *.bak*
 uv.lock
+checkpoints/
