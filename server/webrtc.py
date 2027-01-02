@@ -23,16 +23,8 @@ import time
 from typing import Tuple, Dict, Optional, Set, Union
 import queue
 import os
-
-# [NYX-AUDIOFIX v1.8.11] Pre-roll: the audio clock used to anchor on the FIRST
-# packet arriving — any production hiccup at that instant (LLM/TTS jitter)
-# pushed every later timestamp late, which the listener hears as stutter.
-# Start the clock only after this much audio is already buffered (the render
-# loop paces to wall-clock and the video track starts on its own clock, so
-# pre-buffering delays neither the avatar nor the first syllable perceptibly).
-PREBUFFER_S = float(os.environ.get("NYX_AUDIO_PREBUFFER", "0.8"))
-PREBUFFER_FRAMES = max(1, int(PREBUFFER_S / 0.02))
-PREBUFFER_WAIT_S = 6.0   # hard cap so a tiny one-shot reply still speaks
+# [NYX-AUDIOFIX v1.8.12] v1.8.11 audio pre-roll constants removed — pre-roll
+# desynced audio start from video (drift + 10 s re-sync). See webrtc recv().
 from av.frame import Frame
 from av.packet import Packet
 from av import AudioFrame
@@ -66,13 +58,12 @@ class PlayerStreamTrack(MediaStreamTrack):
         super().__init__()  # don't forget this!
         self.kind = kind
         self._player = player
-        # [NYX-AUDIOFIX v1.8.11] deep audio cushion: production routinely
-        # runs ahead of wall-clock (Kokoro synthesises a clause in ~1s vs the
-        # ~10s of speech it contains); with the old 2 s queue the producer was
-        # back-pressured to real-time and that headroom was wasted. 5 s of
-        # banked audio absorbs LLM inter-sentence gaps without stutter.
-        cap = 250 if kind == "audio" else 125   # 5 s of wall-clock each, so
-        self._queue = queue.Queue(maxsize=cap)  # lips and voice starve together
+        # [NYX-AUDIOFIX v1.8.12] back to the proven 100-frame transport queue
+        # (2 s audio / 4 s video). The 250/125 deep queues of v1.8.11 gave the
+        # player room to float the picture; anti-stutter buffering lives in the
+        # pipeline (feat_queue/res_frame_queue) where producer and consumer
+        # pace both tracks identically, and in 120-char TTS clauses.
+        self._queue = queue.Queue(maxsize=100)
         self.timelist = [] #timestamp the latest packet
         self.current_frame_count = 0
         if self.kind == 'video':
@@ -148,16 +139,10 @@ class PlayerStreamTrack(MediaStreamTrack):
         while True:
             if self.readyState != "live":
                 raise Exception("Track stopped")   # [NYX-HARD r2] exit wait-loop on stop
-            # [NYX-AUDIOFIX v1.8.11] audio pre-roll: anchor the playout clock
-            # only after PREBUFFER_FRAMES are banked (bounded wait), so the
-            # client starts with a cushion and early jitter can't stutter it.
-            if (self.kind == 'audio' and not hasattr(self, "_timestamp")
-                    and self._queue.qsize() < PREBUFFER_FRAMES):
-                if not hasattr(self, "_pb_deadline"):
-                    self._pb_deadline = time.time() + PREBUFFER_WAIT_S
-                if time.time() < self._pb_deadline:
-                    await asyncio.sleep(0.01)
-                    continue
+            # [NYX-AUDIOFIX v1.8.12] v1.8.11's audio pre-roll delayed the audio
+            # clock but not video → A/V drift + ~10 s re-sync at speech onset.
+            # Removed; smoothness comes from symmetric pipeline buffering
+            # (feat/res queues) and longer TTS clauses instead.
             try:
                 frame, eventpoint = self._queue.get_nowait()
                 break
