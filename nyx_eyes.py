@@ -356,6 +356,7 @@ class EyeBrain:
                         continue
 
                 if self._cam_src == "booth":
+                    self._booth_t0 = time.time()   # [v1.8.20] silence watchdog start
                     for jpeg in _iter_mjpeg(VisionService.BOOTH_URL, self._cam_stop):
                         _sh = self._frame_provider() if self._frame_provider is not None else None
                         # [NYX-EYES v1.8.8] same (None, 0.0) trap as the outer
@@ -366,6 +367,12 @@ class EyeBrain:
                             self._cam_src = "shared"
                             break
                         if jpeg is None:      # [NYX-VISION r15] drop notice, not a frame
+                            # [NYX-VISION v1.8.20] booth claimed but frame-silent:
+                            # demote follow-me to a direct open after 6 s.
+                            if time.time() - _booth_t0 > 6:
+                                logger.info("[nyx-eyes] booth silent — demoting follow-me to direct")
+                                self._cam_src = "shared"   # forces _open_own_source next loop
+                                break
                             continue
                         try:
                             _consume_jpeg(jpeg)
@@ -756,11 +763,19 @@ class VisionService:
     @staticmethod
     def _booth_alive() -> bool:
         try:
+            import json as _json
             import urllib.request
             with urllib.request.urlopen(
                     VisionService.BOOTH_URL.replace("/api/stream/0", "/api/cameras"),
                     timeout=VisionService.BOOTH_PROBE_S) as r:
-                return r.status == 200
+                if r.status != 200:
+                    return False
+                # [NYX-VISION v1.8.20] strict probe: a flapping/zombie listener that
+                # answers anything non-JSON used to lure consumers into a frameless
+                # booth path (Legion's "no camera plugged in" toasts at 05:05/05:11).
+                body = _json.loads(r.read(4096).decode("utf-8", "replace"))
+                cams = body.get("cameras", body) if isinstance(body, dict) else body
+                return bool(cams)
         except Exception:
             return False
 
@@ -807,7 +822,7 @@ class VisionService:
                 # forever, so the demotion decision lives HERE — if no fresh
                 # frame for 30 s, take the camera directly while the booth
                 # stays down.
-                if time.time() - self._t > 30:
+                if time.time() - self._t > 6:   # [v1.8.20] was 30s — too slow for a zombie booth
                     try:
                         self._cap = self._open_direct(self._w, self._h)
                         self._mode = "direct"
@@ -926,3 +941,49 @@ class VisionService:
             except Exception:
                 pass
         logger.info("[nyx-vision] room feed OFF")
+
+
+# ---------------------------------------------------------------------------
+#  Process-wide single camera feed  [NYX-VISION v1.8.20]
+#  The C615 allows exactly ONE opener; overlapping sessions and the
+#  vision+follow-me pair used to fight each other for /dev/video0 (EBUSY ->
+#  "webcam not available" and "no camera plugged in" toasts while the camera
+#  sat plugged in fine). Refcount one VisionService per process; every
+#  consumer rides it, and the device is freed only when the last consumer
+#  leaves.
+# ---------------------------------------------------------------------------
+_VISION: Optional["VisionService"] = None
+_VISION_REFS = 0
+_VISION_LOCK = threading.Lock()
+
+
+def acquire_vision(width: int = 1280, height: int = 720) -> "VisionService":
+    """Return the process-wide room feed, starting it if nobody holds it."""
+    global _VISION, _VISION_REFS
+    with _VISION_LOCK:
+        if _VISION is None:
+            _VISION = VisionService(width, height)
+        _VISION_REFS += 1
+        return _VISION
+
+
+def release_vision(svc: Optional["VisionService"]) -> None:
+    """Drop one reference; closes the feed when the last consumer leaves."""
+    global _VISION, _VISION_REFS
+    if svc is None:
+        return
+    with _VISION_LOCK:
+        if svc is not _VISION:          # a private feed (e.g. created while the
+            try:                        # global one died) — close it directly.
+                svc.close()
+            except Exception:
+                pass
+            return
+        _VISION_REFS -= 1
+        if _VISION_REFS <= 0:
+            _VISION_REFS = 0
+            try:
+                svc.close()
+            except Exception:
+                pass
+            _VISION = None

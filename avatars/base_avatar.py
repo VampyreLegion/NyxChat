@@ -200,6 +200,21 @@ class BaseAvatar:
         from nyx_eyes import EyeBrain, MODES
         if mode not in MODES:
             raise ValueError(f"unknown eye mode {mode!r}")
+        # [NYX-VISION v1.8.20] Follow-me rides the process-wide single feed:
+        # guarantee one exists (even with this session's vision off) so
+        # EyeBrain never opens a contending reader on the single-opener C615.
+        if mode == "camera" and getattr(self, "vision_svc", None) is None:
+            try:
+                from nyx_eyes import acquire_vision
+                self.vision_svc = acquire_vision()
+                self._vision_from_eyes = True
+            except Exception as e:
+                logger.warning(f"[nyx-vision] follow-me feed unavailable: {e}")
+        elif mode != "camera" and getattr(self, "_vision_from_eyes", False):
+            from nyx_eyes import release_vision
+            release_vision(getattr(self, "vision_svc", None))
+            self.vision_svc = None
+            self._vision_from_eyes = False
         brain = getattr(self, "eye_brain", None)
         if brain is None:
             brain = self.eye_brain = EyeBrain(mode=mode, frame_provider=self._shared_vision_frame)
@@ -245,8 +260,8 @@ class BaseAvatar:
             if getattr(self, "vision_svc", None) is not None:
                 return True
             try:
-                from nyx_eyes import VisionService
-                self.vision_svc = VisionService()
+                from nyx_eyes import acquire_vision
+                self.vision_svc = acquire_vision()   # [NYX-VISION v1.8.20] process-wide single feed
                 return True
             except Exception as e:
                 logger.warning(f"[nyx-vision] could not start: {e}")
@@ -259,10 +274,12 @@ class BaseAvatar:
         svc = getattr(self, "vision_svc", None)
         if svc is not None:
             try:
-                svc.close()
+                from nyx_eyes import release_vision   # [v1.8.20] refcounted; closes only at last user
+                release_vision(svc)
             except Exception:
                 logger.debug("vision close failed", exc_info=True)
         self.vision_svc = None
+        self._vision_from_eyes = False
 
     def _shared_vision_frame(self):
         """Return (jpeg_bytes_or_None, ts) while VisionService is active, else None."""
