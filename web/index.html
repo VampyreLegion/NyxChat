@@ -1013,8 +1013,21 @@ document.querySelectorAll('.frame-mode').forEach(b => b.addEventListener('click'
     localStorage.setItem('nyx_frame_mode', b.dataset.frame);
     applyFrameMode();
 }));
-document.getElementById('offerAvatar').addEventListener('change', () =>
-    loadFraming(document.getElementById('offerAvatar').value.trim()));
+document.getElementById('offerAvatar').addEventListener('change', () => {
+    const av = document.getElementById('offerAvatar').value.trim();
+    loadFraming(av);
+    // [NYX-FEAT r17] the persona follows the avatar's identity: Emma's face gets Emma's mind,
+    // picking an Emma-preset session that isn't Emma's face reverts to the default host persona.
+    const sel = document.getElementById('chatPreset');
+    if (sel) {
+        const want = /^emma([-_].*)?$/i.test(av) ? 'emma' : (sel.value === 'emma' ? 'warm' : sel.value);
+        if (want !== sel.value && [...sel.options].some(o => o.value === want)) {
+            sel.value = want;
+            localStorage.setItem('nyx_preset', want);
+            applyPresetDefaults(want);
+        }
+    }
+});
 loadFraming(document.getElementById('offerAvatar').value.trim());
 
 // --- [NYX-EYES v1.6.0] selectable eye mode: off | procedural (Alive) | follow me (camera) ---
