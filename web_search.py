@@ -121,8 +121,87 @@ def quick_search(query: str, max_results: int = 4) -> List[dict]:
     return []
 
 
+_CITY_RE = re.compile(
+    r"weather(?:'s)?\s+(?:like\s+)?(?:in|for|at)\s+([A-Za-z][A-Za-z .,'_-]{2,40}?)"
+    r"(?:\s+(?:right\s+now|now|today|tonight|tomorrow|currently|this\s+week)|"
+    r"\s*[,?!].*|$)", re.I)
+_WCODE = {0: "clear skies", 1: "mostly clear", 2: "partly cloudy", 3: "overcast",
+          45: "fog", 48: "freezing fog", 51: "light drizzle", 53: "drizzle",
+          55: "heavy drizzle", 61: "light rain", 63: "rain", 65: "heavy rain",
+          66: "freezing rain", 67: "heavy freezing rain", 71: "light snow",
+          73: "snow", 75: "heavy snow", 77: "snow grains", 80: "rain showers",
+          81: "showers", 82: "violent showers", 85: "snow showers",
+          86: "heavy snow showers", 95: "a thunderstorm", 96: "a thunderstorm "
+          "with hail", 99: "a severe thunderstorm with hail"}
+
+
+def open_meteo_weather(city: str) -> str:
+    """Current conditions + today's outlook for `city` via Open-Meteo
+    (free JSON, no key). Returns '' on any miss — never raises."""
+    try:
+        import json as _json
+        # Geocoder is fussy about formats: "Rochester NY" finds nothing,
+        # "Rochester, NY" / bare "Rochester" resolve fine — try in order.
+        variants = [city.strip()]
+        import re as _re
+        st = _re.match(r"^(.*?)[\s,]+([A-Za-z]{2})$", city.strip())
+        if st:
+            variants.append(f"{st.group(1)}, {st.group(2).upper()}")
+            variants.append(st.group(1))
+        loc = None
+        for v in variants:
+            if not v:
+                continue
+            geo = ("https://geocoding-api.open-meteo.com/v1/search?name="
+                   + urllib.parse.quote_plus(v) + "&count=1&language=en")
+            greq = urllib.request.Request(geo, headers={"User-Agent": _USER_AGENT})
+            with urllib.request.urlopen(greq, timeout=WEB_TIMEOUT) as r:
+                g = _json.loads(r.read().decode("utf-8", "replace"))
+            hits = g.get("results") or []
+            if hits:
+                loc = hits[0]
+                break
+        if loc is None:
+            return ""
+        name = ", ".join(x for x in (loc.get("name"), loc.get("admin1")) if x)
+        fc = ("https://api.open-meteo.com/v1/forecast?latitude="
+              f"{loc['latitude']}&longitude={loc['longitude']}"
+              "&current=temperature_2m,apparent_temperature,weather_code,"
+              "wind_speed_10m,relative_humidity_2m"
+              "&daily=temperature_2m_max,temperature_2m_min,"
+              "precipitation_probability_max&timezone=auto&forecast_days=1")
+        freq = urllib.request.Request(fc, headers={"User-Agent": _USER_AGENT})
+        with urllib.request.urlopen(freq, timeout=WEB_TIMEOUT) as r:
+            f = _json.loads(r.read().decode("utf-8", "replace"))
+        c, d = f.get("current") or {}, (f.get("daily") or {})
+        if not c:
+            return ""
+        con = _WCODE.get(int(c.get("weather_code", -1)), "unknown conditions")
+        parts = [f"{name}: currently {round(c.get('temperature_2m', 0))}°C "
+                 f"({round(c.get('apparent_temperature', 0))}°C feels like), {con}, "
+                 f"wind {round(c.get('wind_speed_10m', 0))} km/h, "
+                 f"humidity {round(c.get('relative_humidity_2m', 0))}%"]
+        if d.get("temperature_2m_max"):
+            parts.append(f"today's high {round(d['temperature_2m_max'][0])}°C, "
+                         f"low {round(d['temperature_2m_min'][0])}°C, "
+                         f"precipitation chance "
+                         f"{round((d.get('precipitation_probability_max') or [0])[0])}%")
+        return " — ".join(parts) + " (source: Open-Meteo)"
+    except Exception:
+        return ""
+
+
 def search_context(message: str) -> str:
     """Formatted context block for the LLM, or '' when search adds nothing."""
+    # Weather gets a real meteorological API: Bing from this box geo-locates
+    # every "weather" query to whatever city its outbound IP resembles
+    # (Cranston RI — proved live), so keyword search cannot answer "weather
+    # in <city>" honestly.
+    m = _CITY_RE.search(message or "")
+    if m:
+        wx = open_meteo_weather(m.group(1))
+        if wx:
+            return "[Open-Meteo live weather] " + wx
     # Strip the addressee ("Emma, what's the weather...") — a search engine
     # told "Emma weather Rochester" returns the municipal securities
     # database, the Nuance AI, and a digestive supplement. Not the skies.
