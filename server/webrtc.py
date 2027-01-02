@@ -66,7 +66,13 @@ class PlayerStreamTrack(MediaStreamTrack):
         super().__init__()  # don't forget this!
         self.kind = kind
         self._player = player
-        self._queue = queue.Queue(maxsize=100)
+        # [NYX-AUDIOFIX v1.8.11] deep audio cushion: production routinely
+        # runs ahead of wall-clock (Kokoro synthesises a clause in ~1s vs the
+        # ~10s of speech it contains); with the old 2 s queue the producer was
+        # back-pressured to real-time and that headroom was wasted. 5 s of
+        # banked audio absorbs LLM inter-sentence gaps without stutter.
+        cap = 250 if kind == "audio" else 125   # 5 s of wall-clock each, so
+        self._queue = queue.Queue(maxsize=cap)  # lips and voice starve together
         self.timelist = [] #timestamp the latest packet
         self.current_frame_count = 0
         if self.kind == 'video':

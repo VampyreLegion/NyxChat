@@ -87,7 +87,11 @@ class BaseAvatar:
         self.__loadcustom()
 
         self.batch_size = opt.batch_size
-        self.res_frame_queue = Queue(self.batch_size*2)
+        # [NYX-AUDIOFIX v1.8.11] was batch_size*2 (8 frames = 0.32 s): render
+        # speed oscillates ~16..49 fps with GPU/LLM load, and 0.32 s of
+        # banked frames cannot bridge a slow window, so the player starved
+        # (audible stutter). 5 s of staging lets fast windows pay for slow ones.
+        self.res_frame_queue = Queue(max(self.batch_size * 2, 125))
         self.render_event = Event()
 
         _tts_modules = {

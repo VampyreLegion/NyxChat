@@ -43,7 +43,9 @@ class BaseASR:
         self.stride_left_size = opt.l
         self.stride_right_size = opt.r
         #self.context_size = 10
-        self.feat_queue = Queue(maxsize=2)
+        # [NYX-AUDIOFIX v1.8.11] was 2 (~0.32 s) — same starvation logic as
+        # res_frame_queue; 40 batches ≈ 6.4 s of feature look-ahead.
+        self.feat_queue = Queue(maxsize=40)
 
         #self.warm_up()
 
