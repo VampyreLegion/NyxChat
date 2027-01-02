@@ -83,6 +83,10 @@ async def human(request):
             datainfo['tts'] = params.get('tts')
 
         preset_id = params.get('preset')   # [NYX-FEAT v1.4.0] persona/voice preset
+        if not (isinstance(preset_id, str) and preset_id.strip()):
+            # [NYX-FEAT v1.8.18] no explicit persona: the avatar's OWN identity speaks
+            # (avatar id == preset key; unknown ids resolve to the default host persona).
+            preset_id = getattr(getattr(avatar_session, 'opt', None), 'avatar_id', '') or ''
         if isinstance(preset_id, str) and preset_id.strip():
             from llm import get_preset
             datainfo['preset'] = preset_id.strip()

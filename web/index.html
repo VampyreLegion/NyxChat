@@ -563,7 +563,7 @@ function replayLastLine() {
             text: _lastBotLine,
             type: 'echo',
             interrupt: true,
-            preset: document.getElementById('chatPreset')?.value || '',
+            preset: (localStorage.getItem('nyx_preset') ? document.getElementById('chatPreset')?.value : '') || '',
             sessionid: String(sessionid),
         }),
     }).catch(() => showToast('Replay failed', 'danger'));
@@ -620,7 +620,7 @@ function sendText() {
     fetch('/human', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, type, interrupt, snap, preset: document.getElementById('chatPreset')?.value || '', sessionid: String(sessionid) }),
+        body: JSON.stringify({ text, type, interrupt, snap, preset: (localStorage.getItem('nyx_preset') ? document.getElementById('chatPreset')?.value : '') || '', sessionid: String(sessionid) }),
     }).then(r => r.json()).then(d => {
         console.log('human:', d);
         document.getElementById('txtMessage').value = '';
@@ -885,6 +885,13 @@ function applyPresets(presets) {
         sel.appendChild(opt);
     });
     if (prev && presets.some(p => p.id === prev)) sel.value = prev;
+    else {
+        // [NYX-FEAT v1.8.18] no (valid) explicit choice: the dropdown follows the avatar's identity,
+        // mirroring the server law (llm.py: preset || avatar). Orphaned saved ids land here too.
+        const av = (document.getElementById('offerAvatar')?.value || '').trim();
+        const hit = presets.find(p => p.id === av);
+        if (hit) { sel.value = hit.id; applyPresetDefaults(hit.id); }
+    }
 }
 
 function getTranscriptText() {   // [NYX-FEAT v1.5.0] transcript copy/download

@@ -204,7 +204,9 @@ def llm_response(message, avatar_session: 'BaseAvatar', datainfo: dict = None):
         end = time.perf_counter()
         logger.info(f"llm Time init: {end - start:.3f}s")
 
-        prompt_cfg = get_preset(datainfo.get('preset'))   # [NYX-FEAT v1.4.0] persona per message
+        prompt_cfg = get_preset(datainfo.get('preset')
+                                or getattr(getattr(avatar_session, 'opt', None), 'avatar_id', '')
+                                or '')   # [NYX-FEAT v1.8.18] persona: explicit preset, else the avatar's own identity (id==preset key), else warm
         prompt = prompt_cfg["prompt"]
         history = _snapshot_history(avatar_session)   # [NYX-FEAT] multi-turn
         # [NYX-WEB v1.8.10] A `web: true` persona gets DuckDuckGo snippets
