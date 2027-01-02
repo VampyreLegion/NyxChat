@@ -88,6 +88,8 @@ def load_presets(force_reload: bool = False) -> dict:
                         entry["eyes"] = cfg["eyes"]
                     if isinstance(cfg.get("vision"), bool):
                         entry["vision"] = cfg["vision"]
+                    if isinstance(cfg.get("web"), bool):   # [NYX-WEB v1.8.10]
+                        entry["web"] = cfg["web"]
                     loaded[str(pid)] = entry
     except Exception as e:
         logger.warning(f"presets.yaml load failed, using default prompt: {e}")
